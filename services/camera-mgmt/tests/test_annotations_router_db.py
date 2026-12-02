@@ -506,7 +506,8 @@ def test_releasing_re_bases_on_capture_not_on_now(migrated):
 
 def test_the_posture_report_counts_a_kept_annotation(migrated):
     """`annotations_without_expiry` is the number keeping has to answer for."""
-    from backend.extensions.compliance import posture
+    # Compliance extension only; skipped in the open-core tree, which lacks it.
+    posture = pytest.importorskip("backend.extensions.compliance.posture")
     aid = _seed("forklift")
     _patch(aid, keep=True, kept_reason="training")
 

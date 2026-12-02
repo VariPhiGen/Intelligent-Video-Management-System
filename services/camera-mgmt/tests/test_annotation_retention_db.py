@@ -247,7 +247,9 @@ def test_an_empty_pile_is_a_no_op(migrated, nvr):
 
 
 def _posture_stills():
-    from backend.extensions.compliance import posture
+    # The posture report is the compliance extension's, which the open-core
+    # tree does not ship; there these skip rather than fail to import.
+    posture = pytest.importorskip("backend.extensions.compliance.posture")
 
     async def go(s):
         return await posture.derived_stills(s)

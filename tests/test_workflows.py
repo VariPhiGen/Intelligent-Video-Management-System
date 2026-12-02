@@ -16,6 +16,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+# open-core.yml is private release machinery (.publicignore). The public tree
+# runs these same tests without it, so a floor that counts workflows counts it
+# only where it exists: it adds one pip-installing job with a virtualenv and
+# one cancelling group. Hard-coded floors failed the first public CI run after
+# the 2026-12-02 publish.
+HAS_OPEN_CORE = (ROOT / ".github" / "workflows" / "open-core.yml").exists()
 
 
 def run_steps():
@@ -215,7 +221,7 @@ def test_a_job_that_pip_installs_does_so_into_its_own_virtualenv():
                      if 'python -m venv "${RUNNER_TEMP}/venv"' in r
                      and '>> "${GITHUB_PATH}"' in r), None)
         assert venv is not None and venv < first_pip, f"{wf}:{name}"
-    assert checked >= 8
+    assert checked >= 7 + HAS_OPEN_CORE
 
 
 def test_every_virtualenv_step_first_runs_the_weekly_pip_cache_purge():
@@ -224,7 +230,7 @@ def test_every_virtualenv_step_first_runs_the_weekly_pip_cache_purge():
     # so each Python job runs the purge; it acts at most once a week per runner.
     steps = [(where, run) for where, run in run_steps()
              if 'python -m venv "${RUNNER_TEMP}/venv"' in run]
-    assert len(steps) >= 8
+    assert len(steps) >= 7 + HAS_OPEN_CORE
     for where, run in steps:
         assert run.index("scripts/ci/purge-pip-cache.sh") < run.index("python -m venv"), where
 
@@ -353,7 +359,7 @@ def test_a_cancelling_group_never_lets_one_kind_of_run_cancel_another():
             continue
         checked += 1
         assert "github.event_name" in group["group"], path.name
-    assert checked >= 2
+    assert checked >= 1 + HAS_OPEN_CORE
 
 
 def _shared_sync_paths() -> list[str]:
