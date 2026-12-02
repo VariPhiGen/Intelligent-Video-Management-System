@@ -36,7 +36,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-ALL_IMAGES=(api nvr motion frames analytics smartsearch)
+ALL_IMAGES=(api nvr motion frames analytics smartsearch mqtt-modbus device-gateway)
 PREFIX="variphi-vms-"
 OUT="dist/gpl-source"
 

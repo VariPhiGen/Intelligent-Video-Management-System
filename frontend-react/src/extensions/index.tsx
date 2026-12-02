@@ -30,6 +30,8 @@ export interface ExtensionNavItem {
   label: string;
   /** Capability that reveals it. Absent = visible to everyone. */
   cap?: string;
+  /** One line on what the feature does, shown on its locked page. */
+  description?: string;
   /**
    * Section header to appear under, e.g. 'Govern'. Appended to that group.
    *

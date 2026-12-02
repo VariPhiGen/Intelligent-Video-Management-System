@@ -117,7 +117,7 @@ its last known value rather than claiming one.
 
 ## Settings
 
-All from the environment, each overridable by a flag (`python translator.py --help`):
+All from the environment, each overridable by a flag (`python main.py --help`):
 
 | variable | default | |
 |---|---|---|

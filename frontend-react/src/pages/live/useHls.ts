@@ -34,6 +34,16 @@ import { attachWhep, type WhepSession } from './whep';
 /** An HEVC codec string as a playlist's CODECS attribute carries it. */
 const isHevc = (codec: string | undefined) => !!codec && /^(hvc1|hev1)/i.test(codec);
 
+/**
+ * How long a CONNECTED WebRTC session gets to show its first frame before it is treated as failed and the view falls
+ * back to HLS. Connected is not a picture: Chrome builds that advertise H.265 for WebRTC (a hardware decoder might
+ * exist) accept an H.265 camera's offer, connect, and then decode nothing — the expanded view sat black forever with
+ * no message, while the grid tile of the same camera played its H.264 sub. mediamtx starts a WebRTC reader at the
+ * next keyframe, so the first frame can be a whole GOP away (commonly 1–4 s): 6 s clears that, and keeps the worst
+ * case near the HLS path's own 10 s first-picture watchdog. docs/features/live-webrtc-first-frame.md.
+ */
+export const WEBRTC_FIRST_FRAME_MS = 6000;
+
 export interface HlsFeed {
   videoRef: React.RefObject<HTMLVideoElement>;
   offline: boolean;
@@ -62,6 +72,9 @@ export function useHls(slug: string, staggerMs = 0, hasSub = false,
     // Once WebRTC has failed for this camera we do not keep retrying it on the
     // 15 s loop — the fallback to HLS is sticky until the next mount.
     let webrtcFailed = false;
+    // WebRTC connected on an H.265 answer and never showed a frame. If the main stream then fails over HLS too, the
+    // codec is the reason — the tile says so instead of "Signal lost". Sticky for the mount, like webrtcFailed.
+    let webrtcHevcBlack = false;
     const timers: number[] = [];
     // Which stream this attach is using. Held in a closure variable, not state:
     // the retry loop below needs the current value synchronously.
@@ -90,6 +103,7 @@ export function useHls(slug: string, staggerMs = 0, hasSub = false,
     const stopWatch = () => { if (watch !== undefined) { window.clearInterval(watch); watch = undefined; } };
 
     const markOffline = () => {
+      if (!useSub && webrtcHevcBlack) hevcRefused.add('main');
       // One shot at the OTHER stream before giving up. A camera whose main this
       // browser cannot decode would otherwise retry the same unplayable stream
       // every 15 s forever, which is exactly what a black tile looks like. It
@@ -247,10 +261,26 @@ export function useHls(slug: string, staggerMs = 0, hasSub = false,
           whep = session;
           setOffline(false);
           setUnsupportedCodec(false);
+          // First-frame watchdog. A connected session that shows nothing is a
+          // failed session (see WEBRTC_FIRST_FRAME_MS): close it — which also
+          // releases the reader on the relay — and fall back exactly as a
+          // WebRTC that never connected does, so HLS's H.265 refusal and the
+          // swap to the sub stream take over.
+          later(() => {
+            if (whep !== session) return;
+            if (video.readyState >= 2 || video.videoWidth > 0) return;
+            whep = null;
+            try { session.close(); } catch { /* gone */ }
+            webrtcFailed = true;
+            if (session.videoCodec === 'H265') webrtcHevcBlack = true;
+            attachHls();
+          }, WEBRTC_FIRST_FRAME_MS);
           // A camera that drops mid-session (network blip, relay restart) must
           // recover: tear the peer down and rejoin the normal retry path.
           session.pc.addEventListener('connectionstatechange', () => {
-            if (disposed) return;
+            // A session the watchdog already replaced must not fall back a
+            // second time when its own close() reports the state change.
+            if (disposed || whep !== session) return;
             const st = session.pc.connectionState;
             if (st === 'failed' || st === 'disconnected' || st === 'closed') {
               try { session.close(); } catch { /* gone */ }

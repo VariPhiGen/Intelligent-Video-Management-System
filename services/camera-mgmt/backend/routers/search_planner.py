@@ -4,13 +4,13 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
 from ..models import SearchPlannerSettings
 from ..security import get_principal, require_role
-from ..services import audit, policy, search_scope
+from backend.services import audit, policy
+from backend.services.search import search_scope
 from ..services.search_planner import service, settings as planner_settings
 from ..services.search_planner.resolver import resolve, zone
 from ..services.search_planner.schemas import Clarify, NaturalQuery, PlannerError, SettingsUpdate
@@ -79,7 +79,7 @@ async def update_settings(body, request, db, principal, test_only=False):
             # Test proposed values without storing keys or activating changes.
             return {'ok': True}
         # Serialize singleton creation and concurrent updates without a lost key update.
-        await db.execute(text("SELECT pg_advisory_xact_lock(637063)"))
+        await planner_settings.lock(db)
         saved = await planner_settings.row(db, lock=True)
         eff = planner_settings.effective(saved, body)
         if needs_test and planner_settings.fingerprint(eff.runtime) != proposed:

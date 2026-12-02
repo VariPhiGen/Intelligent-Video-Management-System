@@ -25,7 +25,7 @@ import { login } from '../support/auth';
 import {
   cameraHealth, cameraRow, registerCamera, waitForHealth, waitForReadySince,
 } from '../support/cameras';
-import { CAMERAS } from '../support/env';
+import { CAMERAS, ONVIF } from '../support/env';
 import { resetAppliance } from '../support/reset';
 import { restoreCameras, startCamera, stopCamera } from '../support/stack';
 
@@ -234,7 +234,7 @@ test.describe('J4 · camera status', () => {
         data: {
           name: 'E2E Nowhere',
           // A host that exists on the bridge but serves no RTSP.
-          rtsp_url: 'rtsp://vms-e2e-onvif-sim:8554/does-not-exist',
+          rtsp_url: `rtsp://${ONVIF.host}:8554/does-not-exist`,
           lawful_basis: 'Public safety / State function',
           purpose: 'E2E unreachable camera',
           recording: false,

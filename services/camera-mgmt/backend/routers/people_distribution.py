@@ -20,14 +20,15 @@ from datetime import date
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
-from ..models import Camera, CameraStage
+from ..models import Camera
 from ..security import get_principal
-from ..services import detection_engine, people_distribution as pd
+from backend.services.analytics import detection_engine
+from backend.services import people_distribution as pd
 from ..services.policy import require_capability
+from ..services import camera_store
 
 log = structlog.get_logger(__name__)
 
@@ -70,10 +71,7 @@ def _configured(camera: Camera) -> bool:
 
 
 async def _cameras(db: AsyncSession) -> list[Camera]:
-    rows = (await db.execute(
-        select(Camera).where(Camera.stage == CameraStage.REGISTERED.value)
-        .order_by(Camera.name)
-    )).scalars().all()
+    rows = await camera_store.all_registered(db, order_by_name=True)
     return [c for c in rows if _configured(c)]
 
 
@@ -108,9 +106,7 @@ async def day(camera_id: uuid.UUID,
               day: date = Query(..., description="local calendar day"),
               db: AsyncSession = Depends(get_db)) -> dict:
     """One camera's occupancy through one local day, plus its peaks."""
-    camera = (await db.execute(
-        select(Camera).where(Camera.id == camera_id)
-    )).scalars().first()
+    camera = await camera_store.by_id(db, camera_id)
     if camera is None:
         raise HTTPException(status_code=404, detail="unknown camera")
     series = await pd.series_for(db, camera_id, day)
@@ -137,9 +133,7 @@ async def buckets(camera_id: uuid.UUID,
     if minutes not in pd.BUCKET_MINUTES:
         raise HTTPException(status_code=422,
                             detail=f"minutes must be one of {list(pd.BUCKET_MINUTES)}")
-    camera = (await db.execute(
-        select(Camera).where(Camera.id == camera_id)
-    )).scalars().first()
+    camera = await camera_store.by_id(db, camera_id)
     if camera is None:
         raise HTTPException(status_code=404, detail="unknown camera")
     return {

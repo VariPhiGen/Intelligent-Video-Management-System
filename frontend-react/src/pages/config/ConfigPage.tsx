@@ -40,7 +40,7 @@ const TABS: [TabKey, string][] = [
 ];
 // PTZ is the one tab that is not universal: it appears only on cameras the
 // DEVICE reported as movable (Camera.ptz_capable, probed over ONVIF — see
-// services/onvif_ptz.py). A greyed "PTZ" tab on every fixed camera in the
+// services/onvif/onvif_ptz.py). A greyed "PTZ" tab on every fixed camera in the
 // fleet would be noise on the overwhelming majority of them, and a disabled
 // tab that can never become enabled is not information.
 //

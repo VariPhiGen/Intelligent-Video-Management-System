@@ -116,17 +116,14 @@ body.v-body {
 .v-brand-top, .v-brand-mid, .v-brand-foot { position: relative; z-index: 1; }
 
 .v-brand-top { display: flex; align-items: center; gap: 14px; }
-/* Height-driven, width follows each master's aspect ratio. Both SVG masters
-   are the square 48x48 badge, so light and dark share the same width. No
-   radius/shadow — each master draws its own rounded tile. Mirrors .brand-mark
-   in the React app's global.css; keep the two in step. */
+/* Same 380:400 Variphi logo in both themes; preserve its aspect ratio. */
 .v-logo {
   height: 46px;
-  width: 46px;
-  background: url('../img/logo-light.svg') center / contain no-repeat;
+  width: 43.7px;
+  background: url('../img/variphi-mark.svg') center / contain no-repeat;
 }
 html[data-theme="dark"] .v-logo {
-  background-image: url('../img/logo-dark.svg');
+  background-image: url('../img/variphi-mark.svg');
 }
 .v-logo-text { font-size: 14px; color: var(--muted); }
 

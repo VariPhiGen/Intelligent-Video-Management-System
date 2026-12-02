@@ -8,11 +8,14 @@ is exactly the kind of duplication that rots quietly. A digest updated in one
 service and not the other does not fail any test in either service; it fails on
 an appliance, as a model that silently never installs.
 
-So the copies are asserted identical here, at the root, where a cross-service
-claim can actually be checked. If this fails, copy one over the other — do not
-"fix" them separately.
+The source is services/smartsearch/index/face_weights.py and the analytics
+copy is GENERATED from it by scripts/sync_shared.py (it carries the "do not
+edit" banner). This test asserts that, at the root, where a cross-service claim
+can actually be checked, so a drifted copy fails the ordinary test run as well
+as the shared-sync workflow. If it fails, edit the source and run
+`python3 scripts/sync_shared.py` — never edit the copy.
 
-No dependencies, no docker: just two files.
+No dependencies, no docker: stdlib and the sync script.
 """
 from __future__ import annotations
 
@@ -30,12 +33,18 @@ def test_both_services_carry_the_fetcher():
         assert path.is_file(), f"{path.relative_to(ROOT)} is missing"
 
 
-def test_the_two_copies_are_identical():
-    first, second = (p.read_text(encoding="utf-8") for p in COPIES)
-    assert first == second, (
-        "services/smartsearch/index/face_weights.py and "
-        "services/analytics/analytics/face_weights.py have diverged. They are "
-        "one file kept in two build contexts — copy one over the other.")
+def test_the_analytics_copy_is_the_sync_output_of_the_source():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sync_shared", ROOT / "scripts" / "sync_shared.py")
+    sync = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync)
+    source, copy = COPIES
+    assert any(src == source and copy in dests for src, dests in sync.ARTIFACTS), (
+        "face_weights.py is no longer in scripts/sync_shared.py's ARTIFACTS")
+    assert copy.read_text(encoding="utf-8") == sync.rendered(source), (
+        "services/analytics/analytics/face_weights.py has drifted from "
+        "services/smartsearch/index/face_weights.py — run "
+        "`python3 scripts/sync_shared.py`.")
 
 
 def test_the_digests_are_pinned_and_look_like_sha256():

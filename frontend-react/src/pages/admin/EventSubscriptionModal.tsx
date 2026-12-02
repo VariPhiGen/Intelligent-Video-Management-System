@@ -143,7 +143,8 @@ export function EventSubscriptionModal({ initial, editing, destinations, options
 
       <label className="form-group es-first"><span className="es-h">Send to</span>
         <select aria-label="Destination" disabled={editing} value={draft.destination_id} onChange={e => setDraft(d => ({ ...d, destination_id: e.target.value }))}>
-          {destinations.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select>
+          {/* Label Studio takes Quality review rejections only (the API refuses a subscription). */}
+          {destinations.filter(d => d.kind !== 'labelstudio').map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select>
         {editing && <span className="hint">To send to a different destination, add a new subscription there.</span>}
       </label>
 

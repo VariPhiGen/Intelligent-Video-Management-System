@@ -30,6 +30,7 @@ from ...config import settings
 from ...db import AsyncSessionLocal
 from ...models import EventCooldown, EventDelivery, EventDestination, EventIntegrationSettings, EventOutbox
 from ..annotation_delivery import DeliveryError
+from backend.services.quality import quality_outputs
 from . import evidence, media, outbox, routing
 from .adapters import ADAPTERS, kafka
 
@@ -181,7 +182,11 @@ async def deliver(row, owner):
     frame, label, error, ref = None, 'skipped', None, None
     try:
         async with asyncio.timeout(35):
-            if target.kind == 'telegram' and target.media:
+            if env['type'] in quality_outputs.TYPES:
+                # A Quality review decision: the item's own kept frame, and the
+                # body in the format this destination was chosen with.
+                frame, label = await quality_outputs.prepare(env, target)
+            elif target.kind == 'telegram' and target.media:
                 frame, label = await media.frame_for(env)
             elif target.kind in ('slack', 'email', 'sftp') and target.media:
                 # The stored snapshot, never a fresh one: see evidence.py.
@@ -190,7 +195,8 @@ async def deliver(row, owner):
                     env['_frame_caption'] = caption
             elif target.kind == 'sftp':
                 label = 'disabled'
-            env['_media'] = label
+            if '_body' not in env:
+                env['_media'] = label
             if now_utc() >= row.deadline_at:
                 raise DeliveryError('Freshness deadline passed')
             ref = await ADAPTERS[target.kind](target, env, frame)

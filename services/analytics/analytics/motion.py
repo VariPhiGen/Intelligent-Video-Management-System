@@ -18,10 +18,10 @@ that lived there would sit in a container most deployments never start.
 
 Two other services need it and neither can import it — each builds from its
 own directory as its Docker context, and a consumer must not depend on this
-service at runtime. So scripts/sync_motion.py copies this file to:
+service at runtime. So scripts/sync_shared.py copies this file to:
 
     services/frames/broker/motion.py             (the broker)
-    services/smartsearch/index/motion.py         (the gate)
+    services/analytics/analytics/motion.py       (the gate)
 
 Both copies carry a DO-NOT-EDIT banner and each service's own suite replays a
 golden fixture, so a copy that drifts fails in its own container.

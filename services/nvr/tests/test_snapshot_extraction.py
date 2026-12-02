@@ -26,7 +26,7 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from api import server  # noqa: E402
+from api import snapshots, server  # noqa: E402
 
 SLUG = "gate-1"
 T0 = 1_700_000_000.0
@@ -87,7 +87,7 @@ def _iso(epoch: float) -> str:
 
 def _run(ts_epoch: float, captured):
     from fastapi import BackgroundTasks
-    asyncio.run(server.get_snapshot(BackgroundTasks(), camera=SLUG,
+    asyncio.run(snapshots.get_snapshot(BackgroundTasks(), camera=SLUG,
                                     timestamp=_iso(ts_epoch), quality=85))
     cmd = captured["cmd"]
     return cmd[cmd.index("-i") + 1], float(cmd[cmd.index("-ss") + 1])

@@ -14,7 +14,7 @@ record of where people were. Changing the runtime switch is a configuration
 change on a camera, so it needs `camera_manage` — but it is NOT a schedule
 change, and this module never writes `cameras.analytics_config`.
 
-The logic lives in services/heatmaps.py; this module is HTTP only.
+The logic lives in services/heatmaps/heatmaps.py; this module is HTTP only.
 """
 from __future__ import annotations
 
@@ -28,15 +28,16 @@ import structlog
 from fastapi import (APIRouter, Depends, File, Form, HTTPException, Query, Request,
                      Response, UploadFile, status)
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
-from ..models import Camera, CameraStage
+from ..models import Camera
 from ..security import Principal, get_principal
 from ..services import audit as audit_svc
-from ..services import heatmap_chunks, heatmaps, object_store
+from backend.services.heatmaps import heatmap_chunks, heatmaps
+from backend.services import object_store
 from ..services.policy import require_capability
+from ..services import camera_store
 
 log = structlog.get_logger(__name__)
 
@@ -221,10 +222,7 @@ async def set_runtime(camera_id: uuid.UUID, body: RuntimeBody, request: Request,
 
 
 async def _camera_or_404(db: AsyncSession, camera_id: uuid.UUID) -> Camera:
-    camera = (await db.execute(
-        select(Camera).where(Camera.id == camera_id,
-                             Camera.stage == CameraStage.REGISTERED.value)
-    )).scalars().first()
+    camera = await camera_store.registered_by_id(db, camera_id)
     if camera is None:
         raise HTTPException(status_code=404, detail="Camera not found")
     return camera
@@ -278,7 +276,7 @@ def _instant(value: str, name: str) -> datetime:
 
 
 async def _camera(db: AsyncSession, camera_id: uuid.UUID) -> Camera:
-    cam = (await db.execute(select(Camera).where(Camera.id == camera_id))).scalars().first()
+    cam = await camera_store.by_id(db, camera_id)
     if cam is None:
         raise HTTPException(status_code=404, detail="unknown camera")
     return cam

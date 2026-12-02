@@ -425,7 +425,7 @@ def test_every_registered_face_model_matches_the_column_it_writes_to():
     """The registry is the authority on what a domain stores, so an entry whose
     width the schema cannot hold is a bug in the registry — caught here rather
     than at the first INSERT, inside a write path that swallows failures."""
-    from index.faces import FACE_DIM, FACE_MODELS
+    from index.face_search import FACE_DIM, FACE_MODELS
     for name, spec_ in FACE_MODELS.items():
         assert spec_.dim == FACE_DIM, (
             f"{name} is {spec_.dim}-dim but search_faces is vector({FACE_DIM}); "
@@ -437,7 +437,7 @@ def test_a_model_of_the_wrong_width_is_refused_with_the_instruction():
     only writes a wrong answer later. Same rule here, and the message has to
     name the remedy — a re-index — because nothing else in the system will."""
     from types import SimpleNamespace
-    from index import faces as faces_mod
+    from index import face_search as faces_mod
     wide = faces_mod.FaceModel(name="pretend-arcface", dim=512,
                                weights="/models/x.onnx", representation="onnx",
                                note="not real")
@@ -457,7 +457,7 @@ def test_a_model_of_the_wrong_width_is_refused_with_the_instruction():
 
 def test_an_unknown_model_name_says_what_is_registered():
     from types import SimpleNamespace
-    from index.faces import build
+    from index.face_search import build
     enc = build(SimpleNamespace(model="wombat-net", detector_weights="/x",
                                 recogniser_weights="/y", score_threshold=0.85,
                                 min_width_px=40))
@@ -566,7 +566,7 @@ def test_the_face_encoder_is_released_when_nothing_is_searching(tmp_path, monkey
     cfg.lifecycle.idle_timeout_seconds = 0.001
     cfg.store.crop_dir = str(tmp_path)
     pool = ModelPool(cfg, store=None, writer=None)
-    monkeypatch.setattr("index.faces.build", lambda *a, **k: FakeEncoder())
+    monkeypatch.setattr("index.face_search.build", lambda *a, **k: FakeEncoder())
 
     assert pool.face_encoder() is not None
     assert pool._faces is not None                      # noqa: SLF001
@@ -600,7 +600,7 @@ def test_a_face_query_keeps_the_encoder_alive_while_someone_is_working(tmp_path,
     cfg.lifecycle.idle_timeout_seconds = 60
     cfg.store.crop_dir = str(tmp_path)
     pool = ModelPool(cfg, store=None, writer=None)
-    monkeypatch.setattr("index.faces.build",
+    monkeypatch.setattr("index.face_search.build",
                         lambda *a, **k: type("E", (), {"active": True,
                                                        "name": "sface-2021dec",
                                                        "dim": 128,

@@ -34,7 +34,12 @@ _DROP_REQ = {"host", "content-length", "connection", "cookie", "authorization"}
 _KEEP_RESP = {"content-type", "content-length"}
 
 
-@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+# One decorator per method so each gets its own OpenAPI operation ID (a
+# multi-method api_route() reuses one ID and FastAPI warns of a duplicate).
+@router.get("/{path:path}", operation_id="motion_proxy_get")
+@router.post("/{path:path}", operation_id="motion_proxy_post")
+@router.put("/{path:path}", operation_id="motion_proxy_put")
+@router.delete("/{path:path}", operation_id="motion_proxy_delete")
 async def proxy(path: str, request: Request) -> Response:
     principal = await get_principal(request)
     if request.method != "GET":

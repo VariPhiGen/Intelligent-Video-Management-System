@@ -1,0 +1,13 @@
+# The linters `scripts/verify.sh lint` runs, pinned exactly.
+#
+# Pinned because a linter is the one dependency whose upgrade changes the
+# verdict on code nobody touched: a new release adds a rule or sharpens an old
+# one, and the job goes red for a reason outside the author's change. Bump
+# these on purpose, in a commit that also fixes what the new version finds.
+#
+# shellcheck-py is the upstream shellcheck binary in a wheel, so CI and a
+# laptop run the same version instead of whatever the OS image carries.
+#
+#   python -m pip install -r tests/requirements-lint.txt
+ruff==0.17.6
+shellcheck-py==0.11.0.1

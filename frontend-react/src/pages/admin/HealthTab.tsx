@@ -71,6 +71,9 @@ interface Probes {
   workers: NvrWorker[];
   eventsLastHour: number | null;
   ai: AiEngine | null;
+  // The release the API image was built from. null: built without a version;
+  // undefined: the request failed. Each shows as what it is, never a guess.
+  version: string | null | undefined;
 }
 
 const LAG_ISSUE_S = 180; // 3× the 60s segment duration — the NVR's own staleness rule
@@ -225,7 +228,7 @@ export function HealthTab() {
     let alive = true;
     (async () => {
       const since = new Date(Date.now() - 3600_000);
-      const [sys, nvr, motion, workers, events, ai] = await Promise.all([
+      const [sys, nvr, motion, workers, events, ai, version] = await Promise.all([
         fetch('/health').then(r => (r.ok ? r.json() : null)).catch(() => null),
         apiFetch<NvrHealth>('/nvr/health').catch(() => null),
         apiFetch<MotionHealth>('/motion/health').catch(() => null),
@@ -234,8 +237,9 @@ export function HealthTab() {
           .then(d => (d.events || []).filter(e => new Date(e.started_at) > since).length)
           .catch(() => null),
         apiFetch<AiEngine>('/analytics/engine').catch(() => null),
+        apiFetch<{ version: string | null }>('/version').then(d => d.version).catch(() => undefined),
       ]);
-      if (alive) setP({ sys, nvr, motion, workers, eventsLastHour: events, ai });
+      if (alive) setP({ sys, nvr, motion, workers, eventsLastHour: events, ai, version });
     })();
     return () => { alive = false; };
   }, []);
@@ -270,6 +274,12 @@ export function HealthTab() {
             <Service name="Postgres" ok={sys?.postgres_reachable} />
             <Service name="Redis" ok={sys?.redis_reachable} />
             <Service name="MediaMTX" ok={sys?.mediamtx_reachable} />
+          </div>
+          <div style={{ marginTop: 'var(--s4)', fontSize: 11.5, color: 'var(--muted)' }}>
+            Version ·{' '}
+            <b style={{ fontFamily: 'var(--mono)', color: 'var(--text2)', fontWeight: 600 }}>
+              {p.version === undefined ? '—' : p.version ?? 'unknown'}
+            </b>
           </div>
         </NodeCard>
 

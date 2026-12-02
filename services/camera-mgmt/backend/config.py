@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Optional
 
 from pydantic import Field, field_validator
@@ -8,7 +9,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        # VMS_SETTINGS_NO_ENV_FILE=1 skips .env entirely. The test suite sets it
+        # (tests/conftest.py): run from the repo root, ".env" is the LIVE
+        # deployment's, and its switches (e.g. DEEPSTREAM_SYNC_ENABLED) would
+        # otherwise flip behaviour the tests assume is at its default.
+        env_file=None if os.environ.get("VMS_SETTINGS_NO_ENV_FILE") else ".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -49,6 +54,15 @@ class Settings(BaseSettings):
     # api reverse-proxies here. Keep the port in step with mediamtx.yml and the
     # SPA's hlsSrc() (frontend-react/src/lib/api.ts).
     mediamtx_hls_url: str = Field(default="http://127.0.0.1:8988")
+    # The HOST port a plain-HTTP browser uses to reach MediaMTX's HLS server
+    # directly. /auth/config hands it to the SPA, and hlsSrc() builds
+    # http://<host>:<this>/... from it. It defaults to 8988, the port the
+    # appliance has always published, so a normal install is unchanged.
+    # Anything that publishes MediaMTX's container port 8988 on a different
+    # host port (the E2E stack uses 19988, so it can run beside a live VMS)
+    # sets this to match. The container-side port is still 8988 in
+    # deploy/mediamtx.yml. Only the published side moves.
+    hls_public_port: int = Field(default=8988, ge=1, le=65535)
 
     # ── Workers ──────────────────────────────────────────────────────────────
     max_transcode_workers: int = Field(default=8)
@@ -369,14 +383,14 @@ class Settings(BaseSettings):
 
     # ── DeepStream analytics pipeline (same appliance; HTTP) ─────────────────
     # Cameras are pushed to the pipeline's control API (:8081) as full config
-    # envelopes (services/deepstream_client.py): POST /camera/modify|add on
+    # envelopes (services/analytics/deepstream_client.py): POST /camera/modify|add on
     # create / update / analytics edit, POST /camera/remove on delete, and a
     # periodic full re-push + reconcile. No shared directory: the pipeline
     # writes and owns its own config files. Both are host-networked, so
     # loopback; the request carries X-Internal-Key = INTERNAL_API_KEY, which
     # the pipeline enforces once it is configured with the same key.
     #
-    # THE ENGINE SWITCH (services/detection_engine.py). OFF BY DEFAULT: all AI —
+    # THE ENGINE SWITCH (services/analytics/detection_engine.py). OFF BY DEFAULT: all AI —
     # Smart Search detection (person, vehicle, face, ANPR), playback presence
     # and activities — runs on CPU analytics. TRUE: all of it runs on the
     # DeepStream pipeline, which posts results back to this API, and CPU
@@ -385,7 +399,7 @@ class Settings(BaseSettings):
     deepstream_api_url: str = Field(default="http://127.0.0.1:8081")
 
     # The API root as the PIPELINE calls it back — handed to it in every
-    # camera's envelope (services/detection_engine.py). Empty =
+    # camera's envelope (services/analytics/detection_engine.py). Empty =
     # http://127.0.0.1:<API_PORT> (both host-networked).
     deepstream_callback_url: str = Field(default="")
     # The request-path hooks apply changes immediately; this only repairs
@@ -395,7 +409,7 @@ class Settings(BaseSettings):
         default=60, description="Pipeline re-push / reconcile period (s)"
     )
     # How often AI activity events past their expires_at are deleted. The row's
-    # deadline is fixed at insert (services/ai_events.py); this only sets how
+    # deadline is fixed at insert (services/events/ai_events.py); this only sets how
     # long an expired row may linger — reads already hide it.
     analytics_events_sweep_seconds: int = Field(
         default=3600, description="AI event retention sweep period (s)"
@@ -496,7 +510,7 @@ class Settings(BaseSettings):
     # a property of the appliance (segment length, codec, whether NVENC is
     # available), so the safe value is a deployment decision, not a constant.
     # Too high and every request overruns the NVR's ffmpeg budget and the run
-    # collects nothing — see services/dataset_build._CONCURRENCY.
+    # collects nothing — see services/datasets/dataset_build._CONCURRENCY.
     dataset_snapshot_concurrency: int = Field(default=2, ge=1, le=16)
 
     # Label Studio, the annotation tool datasets are pushed to. BLANK IS A

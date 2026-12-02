@@ -55,7 +55,7 @@ export interface Device {
   /** Category icon — derived, so an operator never has to pick a glyph. */
   glyph: string;
   /** Short uppercase status shown top-right of the tile. `UNKNOWN` whenever
-   *  no bridge has reported, which today is always. */
+   *  no bridge has reported this device's state. */
   state: string;
   tone: Tone;
   /** Set when the device is unreachable — a bridge's to report. */

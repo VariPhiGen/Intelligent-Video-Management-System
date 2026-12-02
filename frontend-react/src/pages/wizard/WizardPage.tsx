@@ -167,7 +167,7 @@ export function WizardPage() {
           <span style={{ marginLeft: 'auto', color: 'var(--dim)', fontSize: 12 }}>{gateOk ? '' : gateMsg}</span>
           <button className="btn-primary" style={{ padding: '11px 24px', visibility: step === 5 ? 'hidden' : 'visible' }}
             disabled={!gateOk} onClick={goNext}>
-            Continue →
+            {step === 1 && !directAdd ? 'Set credentials →' : 'Continue →'}
           </button>
         </div>
       </div>

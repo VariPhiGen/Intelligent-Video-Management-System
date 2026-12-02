@@ -10,7 +10,7 @@
  *   both  no entry direction set — Entry / Exit does not count this line
  *
  * The analytics engine reads it the same way
- * (services/analytics/analytics/activities/entry_exit_WLE_logs.py).
+ * (services/analytics/analytics/activities/entry_exit_wle_logs.py).
  */
 import type { AnalyticsRegion } from './types';
 

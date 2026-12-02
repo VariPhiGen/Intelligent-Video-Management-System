@@ -241,7 +241,7 @@ def _session(fn):
 def _stub_valkey(monkeypatch):
     """The engine reads the arm state and the cooldown from Valkey. These tests
     are about the DATABASE, so give it an in-memory one."""
-    from backend.services import rules_engine
+    from backend.services.rules import rules_engine
 
     class Mem:
         def __init__(self):
@@ -275,7 +275,7 @@ def _stub_valkey(monkeypatch):
 def _evaluate(events, now=None):
     from datetime import datetime, timezone
 
-    from backend.services import rules_engine
+    from backend.services.rules import rules_engine
 
     async def go(s):
         return await rules_engine.evaluate(
@@ -540,7 +540,7 @@ def test_resolving_records_the_verdict_that_reporting_groups_on(migrated,
 def test_legal_hold_blocks_the_retention_sweep(migrated, monkeypatch):
     """An alert on legal hold survives its own expiry. The one retention rule
     in this product that is not negotiable."""
-    from backend.services import rules_engine
+    from backend.services.rules import rules_engine
     cam = _a_camera()
     old = _an_alert(cam)
     held = _an_alert(cam)
@@ -556,7 +556,7 @@ def test_legal_hold_blocks_the_retention_sweep(migrated, monkeypatch):
 def test_a_resolved_alert_is_not_swept_by_age_alone(migrated, monkeypatch):
     """Resolved alerts are the record of what operators actually decided.
     Sweeping them by age would delete the false-positive denominator."""
-    from backend.services import rules_engine
+    from backend.services.rules import rules_engine
     aid = _an_alert(_a_camera())
     _run(_execute("UPDATE alerts SET triggered_at = now() - interval '400 days', "
                   "resolved_at = now(), resolution = 'false_positive' "
@@ -570,7 +570,7 @@ def test_a_resolved_alert_is_not_swept_by_age_alone(migrated, monkeypatch):
 def test_the_sweep_leaves_everything_inside_the_window(migrated, monkeypatch):
     """The other half of the sweep: it must not be a truncate that happens to
     spare two rows."""
-    from backend.services import rules_engine
+    from backend.services.rules import rules_engine
     cam = _a_camera()
     fresh = _an_alert(cam)
     stale = _an_alert(cam)
@@ -588,7 +588,7 @@ def test_an_evidence_hold_placed_through_the_router_is_what_the_sweep_reads(
     different modules and nothing but this joins them up."""
     from backend.routers import alerts as alerts_router
     from backend.routers.alerts import HoldBody
-    from backend.services import rules_engine
+    from backend.services.rules import rules_engine
     _quiet_audit(monkeypatch, alerts_router)
     aid = _an_alert(_a_camera())
 

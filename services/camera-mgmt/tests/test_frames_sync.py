@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.services.frames_client import desired_sets  # noqa: E402
+from backend.services.analytics.frames_client import desired_sets  # noqa: E402
 
 ACTIVITY = {"regions": {}, "activities": [{"type": "person_detection", "regions": [],
                                            "params": {}}]}

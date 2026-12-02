@@ -5,7 +5,8 @@
 # Signatures are stored as JSON on a dedicated branch of this repository, so
 # there is no external service holding them.
 #
-# SETUP REQUIRED before this works:
+# SETUP REQUIRED before this works (in the public repository; the job below
+# is skipped everywhere else):
 #   1. Repository path — DONE 2026-08-31: VariPhiGen/Intelligent-Video-Management-System.
 #   2. Create a repo secret CLA_SIGNATURES_TOKEN — a fine-grained PAT with
 #      Contents: read/write on this repository. The default GITHUB_TOKEN cannot
@@ -34,11 +35,26 @@ permissions:
 
 jobs:
   cla:
+    # THE PUBLIC REPOSITORY ONLY. The CLA is for contributions from outside:
+    # it lets the project ship someone else's code under both licences. The
+    # private repository takes commits from the team alone, and it was never
+    # set up for this check — no cla-signatures branch, no token — so the first
+    # pull request after `production` became its default branch (2026-11-15,
+    # PR #211) failed here with "could not find the cla-signatures branch".
+    #
+    # Named, the way e2e.yml names it, because this file is published and the
+    # public name is already in it. A skipped job shows as SKIPPED on the pull
+    # request, which a required check accepts.
+    #
+    # This is a pull_request_target workflow, so GitHub runs the copy on the
+    # BASE branch. A change here does nothing for a pull request until it has
+    # been merged.
+    if: github.repository == 'VariPhiGen/Intelligent-Video-Management-System'
     runs-on: ubuntu-latest
     steps:
       - name: CLA assistant
         if: (github.event.comment.body == 'recheck' || contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA')) || github.event_name == 'pull_request_target'
-        uses: contributor-assistant/github-action@v2.6.1
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PERSONAL_ACCESS_TOKEN: ${{ secrets.CLA_SIGNATURES_TOKEN }}

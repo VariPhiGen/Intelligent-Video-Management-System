@@ -135,7 +135,8 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     "alerts_view": {
         "label": "Alerts",
         "hint": "See alerts raised by automation rules, and the detections behind them",
-        "ui_only": True,
+        # Enforced: GET /api/alerts refuses a role without it (routers/alerts.py).
+        "ui_only": False,
     },
     "alerts_ack": {
         "label": "Acknowledge & resolve alerts",
@@ -170,6 +171,23 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     "data_collection": {
         "label": "Data Collection",
         "hint": "Sample training images from recordings and import them into Label Studio",
+        "ui_only": False,
+    },
+    # Server-enforced by routers/quality.py on every route, the frame included.
+    # Its own capability rather than data_collection: the people who draw
+    # boxes would otherwise approve their own, and an approval can send a frame
+    # off the appliance. Admin-only by default; an admin grants it to a role.
+    "qa_review": {
+        "label": "Quality review",
+        "hint": "Approve or reject manual labels and AI events on the Quality page. An approved label is sent to the QA destination, if one is configured.",
+        "ui_only": False,
+    },
+    # Server-enforced by routers/quality.py on the CSV export, on top of
+    # qa_review. One file carries every reviewer's name and free-text reason
+    # off the appliance: a different authority from deciding items one by one.
+    "qa_review_export": {
+        "label": "Export quality review history",
+        "hint": "Download the Quality page's decisions as a CSV: who decided what, when, and the reason they gave. Needs Quality review as well.",
         "ui_only": False,
     },
     # Time-lapse (services/timelapse.py, migration 057). Two capabilities, not
@@ -243,27 +261,29 @@ def register_capability(
 #   timelapse     → view: Supervisor + Operator; manage: Supervisor (switching it
 #                   on starts a 90-day record — the shift lead's call, not the
 #                   console's); viewer and DPO get it only when granted
+#   qa_review     → nobody but admin until granted: an approval can send a
+#                   frame off the appliance
 # Extensions add their own rows to each role via register_capability(); a
 # capability absent from this literal is absent from the product.
 DEFAULT_POLICY: dict[str, dict[str, bool]] = {
     "supervisor": {"live_view": True, "playback_search": True,  "export_reports": True,  "motion_ack": True,  "ptz_control": True, "ptz_history": False,
                    "camera_view": True,  "camera_manage": True,  "smart_search": True,  "map_view": True,  "peripherals": True, "peripheral_manage": True,
-                   "ai_analytics": True, "data_collection": True,
+                   "ai_analytics": True, "data_collection": True, "qa_review": False, "qa_review_export": False,
                    "alerts_view": True,  "alerts_ack": True,  "rule_manage": True,  "peripheral_control": True,
                    "timelapse_view": True, "timelapse_manage": True},
     "operator":   {"live_view": True, "playback_search": True,  "export_reports": True,  "motion_ack": False, "ptz_control": True, "ptz_history": False,
                    "camera_view": False, "camera_manage": False, "smart_search": True,  "map_view": True,  "peripherals": False, "peripheral_manage": False,
-                   "ai_analytics": True, "data_collection": False,
+                   "ai_analytics": True, "data_collection": False, "qa_review": False, "qa_review_export": False,
                    "alerts_view": True,  "alerts_ack": True,  "rule_manage": False, "peripheral_control": False,
                    "timelapse_view": True, "timelapse_manage": False},
     "viewer":     {"live_view": True, "playback_search": False, "export_reports": False, "motion_ack": False, "ptz_control": False, "ptz_history": False,
                    "camera_view": False, "camera_manage": False, "smart_search": False, "map_view": True,  "peripherals": False, "peripheral_manage": False,
-                   "ai_analytics": False, "data_collection": False,
+                   "ai_analytics": False, "data_collection": False, "qa_review": False, "qa_review_export": False,
                    "alerts_view": True,  "alerts_ack": False, "rule_manage": False, "peripheral_control": False,
                    "timelapse_view": False, "timelapse_manage": False},
     "dpo":        {"live_view": True, "playback_search": True,  "export_reports": True,  "motion_ack": False, "ptz_control": False, "ptz_history": False,
                    "camera_view": False, "camera_manage": False, "smart_search": True,  "map_view": True,  "peripherals": False, "peripheral_manage": False,
-                   "ai_analytics": True, "data_collection": False,
+                   "ai_analytics": True, "data_collection": False, "qa_review": False, "qa_review_export": False,
                    "alerts_view": False, "alerts_ack": False, "rule_manage": False, "peripheral_control": False,
                    "timelapse_view": False, "timelapse_manage": False},
 }

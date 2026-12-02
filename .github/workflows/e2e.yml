@@ -1,10 +1,24 @@
-# The J1-J9 browser journeys, on a schedule rather than on every pull request.
+# The browser journeys: every one nightly, and the ones a change needs on its PR.
 #
-# WHY NOT ON PRs. The suite takes ~36 minutes against a fourteen-container
-# stack, needs exclusive use of host port 8988, and must run as a single
-# Playwright process against one clean appliance. None of that belongs on a
-# change-by-change gate — tests.yml stays fast and this runs nightly, with
-# workflow_dispatch for when someone wants it now.
+# WHY NOT ALL OF THEM ON EVERY PR. The suite takes ~36 minutes against a
+# fourteen-container stack and must run as a single Playwright process against
+# one clean appliance. So a pull request into `production` runs only the
+# journeys its diff reaches, as decided by `scripts/verify.sh e2e-plan` (one
+# mapping, shared with the local quick mode): a playback change runs J6/J7, a
+# Quality page change runs J11, a harness/compose/migration change runs
+# everything, and a test-only change runs nothing. Nightly runs the whole
+# suite; workflow_dispatch runs the `specs` input (default: all), which is how
+# scripts/e2e-remote.sh runs chosen journeys against a pushed branch.
+#
+# WHERE IT RUNS. "Isolated" means the TEST STACK, not the machine: the journeys
+# job runs on a self-hosted CI runner (which may be a shared box), inside its
+# own compose project (vms-e2e) with its own containers, network, volumes and
+# ports. It is not a dedicated physical machine.
+#
+# WHOSE CODE RUNS ON THE RUNNER. Because that runner is self-hosted, it only
+# ever runs code from branches of THIS repository: a pull request from a fork
+# is skipped, never executed there. Branches here can only be pushed by people
+# with write access.
 #
 # THE CONSTRAINTS BELOW ARE THE TEST, NOT PREFERENCES. They are set in
 # e2e/playwright.config.ts and e2e/e2e.env and are NOT overridden here:
@@ -16,14 +30,17 @@
 #   one clean appliance
 #       up.sh pins the compose project name (vms-e2e) so the stack has its own
 #       containers, network and volumes, and down.sh -v cannot reach anything
-#       else. The concurrency group below is what stops two runs overlapping.
+#       else. One job per runner and one runner per machine is what stops two
+#       runs overlapping; see the concurrency note below.
 #   no arbitrary sleeps
 #       up.sh waits on service state with a deadline; the specs use bounded
 #       expect.poll. Nothing here adds a sleep.
 #   synthetic cameras / ONVIF / WS-Discovery, real product services
 #       e2e/docker-compose.e2e.yml. DeepStream and Caddy are absent, no real
-#       customer cameras are involved, and nothing is published to the host
-#       except MediaMTX's HLS port, which the SPA hardcodes.
+#       customer cameras are involved, and only three host ports are
+#       published (API_PORT, KEYCLOAK_PORT, HLS_PUBLIC_PORT from e2e.env). No
+#       container has a fixed name, so the stack can start beside a live VMS.
+#       up.sh refuses to start if one of those ports is taken.
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # KNOWN LIMITATION — READ BEFORE TRUSTING A FIRST RUN ON A HOSTED RUNNER
@@ -41,8 +58,10 @@
 # executed on GitHub Actions; the suite has only run on a developer appliance.
 # Before relying on it, pick one:
 #
-#   • run it on a self-hosted runner whose `vms-e2e_models` volume is warm
-#     (fastest, and the closest match to how the suite is actually used);
+#   • run it on a self-hosted runner whose `vms-e2e_search_models` volume is
+#     warm (fastest, and the closest match to how the suite is actually used);
+#     ← CHOSEN: the self-hosted `cpu` runners, with E2E_KEEP_MODELS=1. The
+#     FIRST run on each box still downloads; every run after it starts warm.
 #   • cache the models volume between runs;
 #   • or publish a pre-warmed smartsearch image to GHCR and pull it here.
 #
@@ -54,7 +73,23 @@
 name: e2e
 
 on:
+  pull_request:
+    branches: [production]
+    types: [opened, synchronize, reopened, ready_for_review]
+    # Only paths that can change what a journey sees. Anything else never
+    # starts the planner, let alone the runner.
+    paths:
+      - "services/**"
+      - "frontend-react/**"
+      - "e2e/**"
+      - "docker-compose*.yml"
+      - "deploy/**"
   workflow_dispatch:
+    inputs:
+      specs:
+        description: 'Journeys to run: "all", or spec names separated by spaces (e.g. "j11-quality-review j7-playback")'
+        required: false
+        default: all
   schedule:
     # 02:30 UTC nightly — after the weekly full-deps job's usual window and
     # well clear of working hours in IST.
@@ -63,25 +98,106 @@ on:
 permissions:
   contents: read
 
-# ONE E2E APPLIANCE AT A TIME, GLOBALLY. Not keyed on ref: two runs on
-# different branches would still collide on the compose project name, host port
-# 8988 and the relay's path table. `cancel-in-progress: false` because killing a
-# run mid-journey leaves containers behind; let it finish and always tear down.
+# ONE GROUP PER PULL REQUEST; nightly and manual runs each get their own (run_id).
+# This used to be one group for the whole repository, `e2e-appliance`. GitHub
+# keeps one running and one pending run per group and a newer pending run
+# replaces the older, so with three PRs open the middle one's E2E was cancelled
+# with no failure shown (#241, twice, 2026-11-17).
+#
+# What stops two stacks colliding is the RUNNER, not this group: a runner takes
+# one job at a time, and each CI box has exactly one runner. Two runners on one
+# machine would fight over the vms-e2e project and its ports (up.sh tears down
+# any existing vms-e2e stack first). Keep it one runner per machine; see
+# scripts/ci/setup-runner.sh.
+#
+# Within a PR a newer push replaces the older pending run, which is superseded
+# anyway. `cancel-in-progress: false` because killing a run mid-journey leaves
+# containers behind; let it finish and always tear down. tests/test_workflows.py
+# checks that no group is a fixed name again.
 concurrency:
-  group: e2e-appliance
+  group: e2e-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
+  # ── Which journeys does this change need? Seconds, no stack. ───────────────
+  # Runner chosen by CI_RUNS_ON; see "WHERE IT RUNS" in tests.yml.
+  plan:
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    outputs:
+      specs: ${{ steps.plan.outputs.specs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0                # the plan diffs against the PR's base
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          # Through the environment, never interpolated into the script: an
+          # input is user-supplied text.
+          INPUT_SPECS: ${{ github.event.inputs.specs }}
+        run: |
+          case "${EVENT}" in
+            pull_request)
+              specs="$(BASE="origin/${BASE_REF}" scripts/verify.sh e2e-plan)" ;;
+            workflow_dispatch)
+              specs="$(echo "${INPUT_SPECS:-all}" | xargs)"
+              # Spec names only: lowercase, digits, hyphens, spaces.
+              if ! printf '%s' "${specs}" | grep -qE '^[a-z0-9 -]+$'; then
+                echo "::error::specs must be \"all\" or spec names, got: ${specs}"
+                exit 1
+              fi ;;
+            *)
+              specs=all ;;
+          esac
+          echo "specs=${specs}" >> "${GITHUB_OUTPUT}"
+          echo "### E2E plan: ${specs}" >> "${GITHUB_STEP_SUMMARY}"
+
   journeys:
-    runs-on: ubuntu-latest
+    needs: plan
+    # Self-hosted so the models volume stays warm between runs — see KNOWN
+    # LIMITATION above. `cpu` is the label both self-hosted CI boxes share
+    # (their names are in the runner settings, not here: this file is
+    # published), so whichever is idle takes the run; GitHub has no
+    # primary/backup ordering. Each box keeps its own model cache. Pull
+    # requests reach it only from branches of this repository (see `if`).
+    runs-on: [self-hosted, linux, x64, cpu]
+    # NOT IN THE PUBLIC REPOSITORY. This file is published with the rest of
+    # .github/ by scripts/publish-open-core.sh, and the open-core repo has no
+    # self-hosted runners: without this guard its nightly run would sit queued
+    # forever. Skipped, it shows as a skipped job instead. Excluding the public repo by name rather than naming
+    # this one, because this file is published and the public name already is.
+    #
+    # And never for a PR that needs no journey, a draft, or a fork's branch.
+    # A skipped job shows as SKIPPED on the PR — not as a pass.
+    if: >-
+      github.repository != 'VariPhiGen/Intelligent-Video-Management-System'
+      && needs.plan.outputs.specs != 'none'
+      && (github.event_name != 'pull_request'
+          || (github.event.pull_request.head.repo.full_name == github.repository
+              && !github.event.pull_request.draft))
+    env:
+      E2E_KEEP_MODELS: "1"
     # Generous because the first start builds the api image (which builds the
     # SPA) and may warm the model cache. A hang should fail, not run forever.
     timeout-minutes: 120
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      # Seconds, before a 20-minute build: everything the host must provide.
+      # Every failure names the fix, which is scripts/ci/setup-runner.sh. Host
+      # ports are checked by up.sh itself, so a developer gets the same check.
+      - name: Preflight — runner host
+        run: |
+          fail() { echo "::error::$1"; FAILED=1; }
+          FIX="run scripts/ci/setup-runner.sh on $(hostname) as the runner user"
+          docker info >/dev/null 2>&1 || fail "docker unusable by $(id -un) — ${FIX}"
+          docker compose version >/dev/null 2>&1 || fail "docker compose plugin missing — ${FIX}"
+          command -v curl >/dev/null || fail "curl missing — ${FIX}"
+          [ -z "${FAILED:-}" ]
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
           cache: npm
@@ -96,9 +212,25 @@ jobs:
       - name: Install Playwright browser
         working-directory: e2e
         # Chromium only — playwright.config.ts defines exactly one project.
-        run: npx playwright install --with-deps chromium
+        # No --with-deps on self-hosted: that runs apt under sudo. The system
+        # libraries are installed once on the box (`npx playwright install-deps
+        # chromium`), and the browser binary itself is cached in ~/.cache.
+        run: |
+          if [ "${{ runner.environment }}" = "github-hosted" ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
+
+      - name: Preflight — Chromium launches
+        working-directory: e2e
+        # Missing system libraries surface here as a named .so, not as a
+        # cryptic failure inside J1. Fix: scripts/ci/setup-runner.sh.
+        run: node -e "require('@playwright/test').chromium.launch().then(b => b.close())"
 
       - name: Free disk before building the stack
+        # Hosted runners only: on a self-hosted box these are real toolchains.
+        if: runner.environment == 'github-hosted'
         # The stack carries torch, OpenCV and Keycloak. Hosted runners ship
         # several GB of toolchains this build never touches.
         run: |
@@ -109,11 +241,19 @@ jobs:
       - name: Start the E2E appliance
         run: ./e2e/scripts/up.sh
 
-      - name: Run J1-J9
+      - name: Run the planned journeys
         working-directory: e2e
-        # No -g filter and no worker override: the whole suite, exactly as the
-        # config defines it.
-        run: npx playwright test
+        # No worker override: the config's own constraints, always. "all" is
+        # the whole suite; otherwise the plan's spec names, as file filters.
+        env:
+          SPECS: ${{ needs.plan.outputs.specs }}
+        run: |
+          if [ "${SPECS}" = "all" ]; then
+            npx playwright test
+          else
+            # shellcheck disable=SC2086 — the plan is space-separated names
+            npx playwright test ${SPECS}
+          fi
 
       # ── Diagnostics. `always()` so a failure is explainable, and a success
       #    costs one small upload. ───────────────────────────────────────────
@@ -132,7 +272,7 @@ jobs:
 
       - name: Upload Playwright traces, video and screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-playwright-results
           # retain-on-failure means a green run uploads almost nothing.
@@ -144,7 +284,7 @@ jobs:
 
       - name: Upload service logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-service-logs
           path: e2e/artifacts/
@@ -153,7 +293,45 @@ jobs:
 
       # ALWAYS, and with -v. A runner that keeps containers or volumes poisons
       # the next run on a self-hosted box, and the volumes are project-scoped
-      # so this cannot reach anything else.
+      # so this cannot reach anything else. E2E_KEEP_MODELS (job env) spares
+      # only vms-e2e_search_models — downloaded weights, not state.
       - name: Tear down the E2E appliance
         if: always()
         run: ./e2e/scripts/down.sh -v
+
+  # ── Did the planned journeys pass? Seconds, no stack. ──────────────────────
+  # A cancelled or never-started job is not a failure to GitHub: a PR whose
+  # journeys were dropped used to show only green checks (#241). This job fails
+  # whenever `journeys` was due and did not pass. EXPECTED is `journeys`' own
+  # `if`, word for word (tests/test_workflows.py compares them), so a PR that
+  # needs no journey, a draft, a fork and the public repository pass here as
+  # they skip there.
+  #
+  # It cannot report a run that never started: a pending run replaced by a newer
+  # one is cancelled whole. Per-PR groups make that the newer push to the same
+  # PR, whose own run then reports.
+  finished:
+    needs: [plan, journeys]
+    if: always()
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - name: Check the planned journeys passed
+        env:
+          PLAN: ${{ needs.plan.result }}
+          JOURNEYS: ${{ needs.journeys.result }}
+          EXPECTED: >-
+            ${{ github.repository != 'VariPhiGen/Intelligent-Video-Management-System'
+            && needs.plan.outputs.specs != 'none'
+            && (github.event_name != 'pull_request'
+                || (github.event.pull_request.head.repo.full_name == github.repository
+                    && !github.event.pull_request.draft)) }}
+        run: |
+          if [ "${PLAN}" != "success" ]; then
+            echo "::error::the E2E plan did not complete (${PLAN})"
+            exit 1
+          fi
+          if [ "${EXPECTED}" = "true" ] && [ "${JOURNEYS}" != "success" ]; then
+            echo "::error::journeys were planned but ended ${JOURNEYS}: E2E did not pass for this commit"
+            exit 1
+          fi
+          echo "E2E: plan ${PLAN}, journeys ${JOURNEYS} (due: ${EXPECTED})"

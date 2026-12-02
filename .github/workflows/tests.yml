@@ -12,8 +12,11 @@
 # never go red for a reason outside the author's change. That is why the
 # dependency strategy differs per service rather than being uniform —
 #
-#   camera-mgmt, nvr   requirements.txt is pinned exactly (==) and pulls no ML,
+#   camera-mgmt        requirements.txt is pinned exactly (==) and pulls no ML,
 #                      so the job installs the real thing. Seconds, no drift.
+#   nvr                runs inside its own image, for the ffmpeg — see the job.
+#   mqtt-modbus        the same: three exact pins and nothing else.
+#   device-gateway     standard library only; installs pytest and nothing else.
 #   the other four     declare ML dependencies as RANGES (ultralytics, openvino,
 #                      onnx, open_clip_torch). A full install is gigabytes, is
 #                      several minutes, resolves differently day to day, and
@@ -26,18 +29,41 @@
 # the check title, and a slow one (analytics ~27s, smartsearch ~19s) does not
 # hold up the fast ones.
 #
+# WHERE IT RUNS. Every job's `runs-on` reads the repository variable
+# CI_RUNS_ON, a JSON list of runner labels. Unset, the job runs on GitHub's
+# hosted ubuntu-latest, which is the case in the public repository and the
+# default here. Set (Settings -> Secrets and variables -> Actions -> Variables),
+# the jobs move to self-hosted runners and use none of the private repository's
+# hosted minutes: on 2026-11-15 the monthly quota ran out and no job started on
+# any pull request. Deleting the variable moves everything back, with no commit.
+# The labels live in the variable and not here because this file is published.
+#
+# A pull request from a fork always runs hosted, whatever the variable says:
+# a self-hosted runner only ever runs code from branches of this repository
+# (the same rule as e2e.yml). The same expression is used in open-core.yml,
+# shared-sync.yml, notices.yml (`remind`, `verify`) and e2e.yml (`plan`);
+# tests/test_workflows.py keeps them identical.
+#
+# What a job must not assume once it can land on a shared, long-lived box: a
+# clean Python (each job makes its own virtualenv) or a free host port (the
+# postgres service takes whichever port Docker gives it).
+#
 # Run any of this locally exactly as CI does:
 #   python -m pytest services/<service>/tests -q
 #   python -m pytest tests -q
 #   npm --prefix frontend-react run test
 
+# Dependency-cache transfers are hosted-only. Persistent self-hosted runners
+# keep pip's local cache without downloading/uploading its whole directory
+# through Actions on every job. Empty setup-python cache input disables those
+# transfers; it does not disable pip's local cache or the fresh job virtualenv.
 name: tests
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
-    branches: [main]
+    branches: [main, production]   # main = public repo default, production = private repo default
   schedule:
     - cron: "23 5 * * 2"      # Tuesdays — full-dependency drift, not urgent
   workflow_dispatch:
@@ -45,16 +71,56 @@ on:
 permissions:
   contents: read
 
+# One group per EVENT and ref, so only a newer run of the same kind supersedes.
+# Keyed on the ref alone, the weekly run cancelled the push run for a merge
+# (2026-11-17: the schedule fired nine hours late, at 14:40 UTC, and killed
+# the run for #252). It runs only full-deps, so that merge was left with no
+# test result at all. tests/test_workflows.py checks every group.
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # ── Docs-only pull requests skip the service suites ───────────────────────
+  # A pull request that changes only Markdown or files under docs/ cannot
+  # change what a service suite, the PostgreSQL suites or the frontend test:
+  # no code reads those files (2026-11-23 check), and the suites passed on the
+  # same code at the base. Running them anyway put three runners on #300, a
+  # docs-only merge. `topology`, `ledger` and `lint` still run (seconds, and
+  # tests/ reads docs), as does open-core.yml.
+  #
+  # Pull requests only: a push to production and the weekly run always run
+  # everything, so if this rule is ever wrong the merge run catches it. Any
+  # doubt (no merge parent, empty diff) counts as code. A skipped job counts as
+  # passed for a required check, so this does not block the merge.
+  changes:
+    if: github.event_name != 'schedule'
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2                # the PR's merge commit and its base parent
+      - id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          docs_only=false
+          if [ "${EVENT}" = pull_request ] && files="$(git diff --name-only HEAD^1 HEAD)" \
+             && [ -n "${files}" ] \
+             && ! printf '%s\n' "${files}" | grep -qvE '(\.md$|^docs/)'; then
+            docs_only=true
+          fi
+          echo "docs_only=${docs_only}" >> "${GITHUB_OUTPUT}"
+          echo "### Docs only: ${docs_only}" >> "${GITHUB_STEP_SUMMARY}"
+
   # ── Services whose requirements are pinned: install the real thing ─────────
   pinned:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     name: ${{ matrix.service }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,17 +128,22 @@ jobs:
           # python-version matches each service's own Dockerfile base.
           - service: camera-mgmt
             python: "3.11"
-          - service: nvr
-            python: "3.12"
           - service: mqtt-modbus
             python: "3.12"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-          cache: pip
+          cache: ${{ runner.environment == 'github-hosted' && 'pip' || '' }}
           cache-dependency-path: services/${{ matrix.service }}/requirements.txt
+      # A self-hosted runner keeps its Python between jobs, so `pip install`
+      # into it would hand this job the previous job's packages.
+      - name: Fresh virtualenv
+        run: |
+          scripts/ci/purge-pip-cache.sh     # weekly, self-hosted only
+          python -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
       - name: Install
         run: |
           python -m pip install --upgrade pip
@@ -81,22 +152,150 @@ jobs:
       - name: Test
         run: python -m pytest services/${{ matrix.service }}/tests -q
 
+  # ── NVR: inside its own image, because the tests run the real ffmpeg ──────
+  # Five of these suites build and cut real MPEG-TS files with whatever ffmpeg
+  # is on PATH, and skip themselves if there is none. On a runner's own ffmpeg
+  # that made the result depend on the box: on 2026-11-15 the first run on a
+  # self-hosted runner failed with "Unrecognized option 'fps_mode'" (it needs
+  # ffmpeg 5.1; api/encoders.py says why the option is load-bearing), and a
+  # box with no ffmpeg at all would have passed by skipping. The image's
+  # ffmpeg is the one that ships, so that is the one tested.
+  #
+  # The tag is unique to the run and removed afterwards: the product's own
+  # tag (variphi-vms-nvr) may belong to an appliance on the same box. The
+  # source is mounted read-only, so the container, which runs as root, can
+  # leave nothing in the workspace for the next job's checkout to trip over.
+  #
+  # Locally, `scripts/verify.sh service nvr` still uses your own ffmpeg.
+  nvr:
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    env:
+      IMAGE: nvr-ci:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the NVR image
+        run: docker build -q -t "${IMAGE}" services/nvr
+      - name: Test
+        run: |
+          docker run --rm --entrypoint sh \
+            -v "${PWD}/services/nvr:/src:ro" -w /src \
+            -e PYTHONDONTWRITEBYTECODE=1 "${IMAGE}" -c '
+              ffmpeg -version | head -1 &&
+              python -m pip install -q --root-user-action=ignore pytest pytest-asyncio &&
+              python -m pytest tests -q -rs -p no:cacheprovider'
+      - name: Remove the image
+        if: always()
+        run: docker rmi "${IMAGE}" || true
+
+  # ── PostgreSQL suites: the half a stub session cannot reach ───────────────
+  # Every services/*/tests/*_db.py skips itself without a scratch database, so
+  # the `pinned` job above reports them as skipped and stays green. Until this
+  # job existed none of the eighteen ran anywhere, and six had gone red
+  # unnoticed: four migrated to a revision older than the tables the code now
+  # reads, and two pinned calendar dates that their own retention had expired.
+  #
+  # `scripts/verify.sh db` gives each file its own empty database on this
+  # service container (each suite refuses a non-empty one and migrates from
+  # scratch). STRICT=1 makes a suite that ran nothing — a missing dependency, a
+  # renamed variable — fail the job instead of passing as a skip.
+  postgres:
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    services:
+      postgres:
+        image: postgres:15-alpine          # the product's own version
+        env:
+          POSTGRES_USER: verify
+          POSTGRES_PASSWORD: verify
+          POSTGRES_DB: verify
+        # No fixed host port: on a self-hosted runner 5432 may belong to
+        # something else on the box. Docker picks a free one.
+        ports: ["5432"]
+        options: >-
+          --health-cmd "pg_isready -U verify"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"            # camera-mgmt's Dockerfile base
+          cache: ${{ runner.environment == 'github-hosted' && 'pip' || '' }}
+          cache-dependency-path: services/camera-mgmt/requirements.txt
+      # A self-hosted runner keeps its Python between jobs, so `pip install`
+      # into it would hand this job the previous job's packages.
+      - name: Fresh virtualenv
+        run: |
+          scripts/ci/purge-pip-cache.sh     # weekly, self-hosted only
+          python -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/camera-mgmt/requirements.txt
+          python -m pip install pytest pytest-asyncio
+      - name: Test every *_db.py suite on its own scratch database
+        env:
+          PG_TEST_ADMIN_URL: postgresql://verify:verify@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/verify
+          PYTHON: python
+          STRICT: "1"
+        run: scripts/verify.sh db
+
+  # ── Standard-library services: nothing to install but pytest ─────────────
+  # device-gateway has no requirements.txt by design (its image is plain
+  # Python). 3.12, not later, to match its Dockerfile: the multicast speaker
+  # imports audioop, which 3.13 removed.
+  stdlib:
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    name: ${{ matrix.service }}
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [device-gateway]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # A self-hosted runner keeps its Python between jobs, so `pip install`
+      # into it would hand this job the previous job's packages.
+      - name: Fresh virtualenv
+        run: |
+          scripts/ci/purge-pip-cache.sh     # weekly, self-hosted only
+          python -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
+      - run: python -m pip install pytest
+      - name: Test
+        run: python -m pytest services/${{ matrix.service }}/tests -q -rs
+
   # ── Services with ML dependency ranges: lean test deps ────────────────────
   lean:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
     name: ${{ matrix.service }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     strategy:
       fail-fast: false
       matrix:
         service: [analytics, frames, motion, smartsearch]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
+          cache: ${{ runner.environment == 'github-hosted' && 'pip' || '' }}
           cache-dependency-path: tests/requirements-test.txt
+      # A self-hosted runner keeps its Python between jobs, so `pip install`
+      # into it would hand this job the previous job's packages.
+      - name: Fresh virtualenv
+        run: |
+          scripts/ci/purge-pip-cache.sh     # weekly, self-hosted only
+          python -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
       - name: Install
         run: |
           python -m pip install --upgrade pip
@@ -109,12 +308,19 @@ jobs:
   # ── Repo-level structural invariants ──────────────────────────────────────
   topology:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # A self-hosted runner keeps its Python between jobs, so `pip install`
+      # into it would hand this job the previous job's packages.
+      - name: Fresh virtualenv
+        run: |
+          scripts/ci/purge-pip-cache.sh     # weekly, self-hosted only
+          python -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
       # pyyaml only: these tests read the compose files structurally and must
       # not acquire a dependency that can fail for its own reasons.
       - run: python -m pip install pytest "pyyaml>=6.0,<7"
@@ -136,22 +342,60 @@ jobs:
   # percentage. It only requires that what the document CLAIMS is true.
   ledger:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       # Reads source files and counts; no dependencies at all.
       - run: python scripts/coverage_ledger.py --check
+      # The generated configuration reference (docs/guides/configuration.md)
+      # against config.py and the compose files; also dependency-free. Fix
+      # with `python scripts/config_reference.py --write`.
+      - run: python scripts/config_reference.py --check
+
+  # ── Lint: Python and shell ────────────────────────────────────────────────
+  # The suites above only notice a broken file if a test imports it. ruff reads
+  # every tracked .py and shellcheck every tracked shell script, including the
+  # ones no test reaches (deploy/, scripts/, one-off tools). The rule set is
+  # deliberately small — see ruff.toml — and both linters are pinned in
+  # tests/requirements-lint.txt, so this job goes red for the author's change
+  # and not because a linter released a new rule.
+  #
+  # STRICT=1: a linter that did not run is a broken job, not a clean tree.
+  lint:
+    if: github.event_name != 'schedule'
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: ${{ runner.environment == 'github-hosted' && 'pip' || '' }}
+          cache-dependency-path: tests/requirements-lint.txt
+      # A self-hosted runner keeps its Python between jobs, so `pip install`
+      # into it would hand this job the previous job's packages.
+      - name: Fresh virtualenv
+        run: |
+          scripts/ci/purge-pip-cache.sh     # weekly, self-hosted only
+          python -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
+      - run: python -m pip install -r tests/requirements-lint.txt
+      - name: ruff + shellcheck
+        env:
+          PYTHON: python
+          STRICT: "1"
+        run: scripts/verify.sh lint
 
   # ── Frontend ──────────────────────────────────────────────────────────────
   frontend:
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"          # matches the node:22-slim build stage
           cache: npm
@@ -169,21 +413,40 @@ jobs:
   full-deps:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: full-deps (${{ matrix.service }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     strategy:
       fail-fast: false
       matrix:
         service: [analytics, frames, motion, smartsearch]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # A self-hosted runner keeps its Python between jobs, so `pip install`
+      # into it would hand this job the previous job's packages.
+      - name: Fresh virtualenv
+        run: |
+          scripts/ci/purge-pip-cache.sh     # weekly, self-hosted only
+          python -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
+      # Plus the tools the SUITES need and the service does not: pytest, and
+      # httpx for fastapi's TestClient. httpx used to arrive by accident through
+      # open_clip_torch -> huggingface-hub, until huggingface-hub 2.x moved to
+      # httpx2 and smartsearch's API tests stopped importing (2026-11-17, the
+      # first full-deps run to finish). The ranges are read from
+      # requirements-test.txt, so the two jobs cannot drift apart; nothing else
+      # from it is installed, or this would stop testing the real requirements.
       - name: Install the service's real requirements
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/${{ matrix.service }}/requirements.txt
-          python -m pip install pytest pytest-asyncio
+          grep -E '^(pytest|pytest-asyncio|httpx)[<>=]' tests/requirements-test.txt \
+            > "${RUNNER_TEMP}/test-tools.txt"
+          [ "$(wc -l < "${RUNNER_TEMP}/test-tools.txt")" -eq 3 ] || {
+            echo "::error::tests/requirements-test.txt must pin pytest, pytest-asyncio and httpx"
+            exit 1; }
+          python -m pip install -r "${RUNNER_TEMP}/test-tools.txt"
       - name: Test with everything present
         # With torch/onnx actually installed, the importorskip tests run. If
         # this passes and `lean` passes, the trade in requirements-test.txt is

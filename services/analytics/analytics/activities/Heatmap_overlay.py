@@ -1,5 +1,12 @@
 """Heatmap_overlay — where people spent their time, accumulated over a session. IMPLEMENTED on CPU.
 
+THE FILE IS THE KEY IN LOWER CASE, ON PURPOSE. Every module is snake_case
+and named after its key in lower case; the activity KEY stays
+`Heatmap_overlay` because it is a stored name, not a code name: it is in saved
+camera configs, the Activity Type catalog, stored events and the frontend, and
+it is the name the DeepStream integration used. Changing the key is a data
+migration.
+
 Ported from the DeepStream-era `Heatmap_overlay` probe onto the CPU engine. The
 rule is the supplied one, unchanged:
 
@@ -36,7 +43,7 @@ ADMINISTRATOR SETTINGS: `classes_for_heatmap`, `intensity`, `radius` — the
 three the supplied implementation reads — plus the two STORAGE CAPS,
 `retention_days` and `storage_mb`. The caps are not read here: analytics only
 produces heat. They are stored with the camera's config and enforced by the
-VMS retention sweep (camera-mgmt services/heatmap_chunks.py), which deletes the
+VMS retention sweep (camera-mgmt services/heatmaps/heatmap_chunks.py), which deletes the
 oldest 5-minute heat blocks from MinIO past either cap. Decay, blur kernel and opacity are NOT
 settings because the supplied implementation has no decay and hard-codes the
 other two; rendering constants live in analytics/heatmap.py.

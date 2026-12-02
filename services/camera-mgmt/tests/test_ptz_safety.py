@@ -32,8 +32,8 @@ sys.path.insert(0, str(ROOT))
 from fastapi import HTTPException  # noqa: E402
 
 from backend.security import Principal  # noqa: E402
-from backend.services import ptz_control  # noqa: E402
-from backend.services.onvif_media import OnvifError  # noqa: E402
+from backend.services.ptz import ptz_control  # noqa: E402
+from backend.services.onvif.onvif_media import OnvifError  # noqa: E402
 
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
@@ -164,6 +164,57 @@ async def test_a_non_holder_cannot_release_someone_elses_lease(redis):
     await ptz_control.acquire("cam", ALICE)
     await ptz_control.release("cam", BOB)
     assert await ptz_control.current_holder("cam") == "alice"
+
+
+# ── Who may take the camera from whom ────────────────────────────────────────
+
+def test_a_person_outranks_a_calibration_and_an_unknown_machine_counts_as_a_person():
+    assert ptz_control.kind_of("alice") == "operator" and ptz_control.kind_of("service:internal") == "operator"
+    assert ptz_control.kind_of("system:calibration") == "calibration"
+    assert ptz_control.kind_of("system:whatever") == "operator"               # unknown machine: most protected
+    assert ptz_control.kind_of(None) is None
+    assert ptz_control.outranks("calibration", None)
+    assert ptz_control.outranks("calibration", "system:calibration")          # the same holder: a refresh
+    assert not ptz_control.outranks("calibration", "alice")                   # nothing automatic beats a person
+
+
+@pytest.mark.asyncio
+async def test_a_person_takes_the_camera_from_a_calibration_and_the_calibration_stops(redis):
+    """The calibration used to write the lease unconditionally before every move:
+    an operator got 409, and an admin who preempted it lost the camera again on
+    the calibration's next step."""
+    await ptz_control.hold_system("cam", "calibration")
+    assert await ptz_control.current_holder("cam") == "system:calibration"
+    assert await ptz_control.acquire("cam", ALICE) is True                    # an operator, not an admin
+    assert await ptz_control.current_holder("cam") == "alice"
+    with pytest.raises(ptz_control.Preempted, match="Stopped: alice took control"):
+        await ptz_control.hold_system("cam", "calibration")
+    assert await ptz_control.current_holder("cam") == "alice"                 # it did NOT take it back
+
+
+@pytest.mark.asyncio
+async def test_a_calibration_only_releases_its_own_lease(redis):
+    await ptz_control.acquire("cam", ALICE)
+    await ptz_control.release_system("cam", "calibration")                    # not the holder: no-op
+    assert await ptz_control.current_holder("cam") == "alice"
+    await ptz_control.release("cam", ALICE)
+    await ptz_control.hold_system("cam", "calibration")
+    await ptz_control.release_system("cam", "calibration")
+    assert await ptz_control.current_holder("cam") is None
+    with pytest.raises(ValueError):
+        await ptz_control.hold_system("cam", "operator")                      # a person never holds as a system
+
+
+def test_losing_the_camera_is_not_swallowed_by_a_broad_except():
+    caught = None
+    try:
+        try:
+            raise ptz_control.Preempted("alice")
+        except Exception:                                   # noqa: BLE001 — what calibration does at every step
+            caught = "swallowed"
+    except ptz_control.Preempted:
+        caught = "ended"
+    assert caught == "ended"
 
 
 # ── Deadman watchdog ─────────────────────────────────────────────────────────

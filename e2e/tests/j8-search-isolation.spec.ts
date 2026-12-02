@@ -5,7 +5,7 @@
  * appliance and is NOT scoped to this VMS. It holds crops from cameras
  * configured by hand on that appliance, rows scanned out of object storage with
  * no camera identity at all, and crops from cameras since removed from the
- * registry. `services/search_scope.py` is the only thing standing between those
+ * registry. `services/search/search_scope.py` is the only thing standing between those
  * rows and an operator's search results.
  *
  * WHY THIS CANNOT BE PROVEN LOWER DOWN. The backend suite covers the five

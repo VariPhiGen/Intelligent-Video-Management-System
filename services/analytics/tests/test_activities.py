@@ -95,8 +95,13 @@ class TestRegistry:
         assert all(d["key"] != "person_detection" for d in ActivityEngine().definitions())
 
     def test_each_lives_in_its_own_module_named_after_its_key(self):
+        # The module is the key in lower case, so the file is found from the
+        # key and every module is snake_case. Two keys carry capitals
+        # (`Heatmap_overlay`, `entry_exit_WLE_logs`) and stay that way: keys
+        # are stored names (camera configs, the catalog, events, the frontend),
+        # so changing one is a data migration, not a rename.
         for key, cls in ACTIVITY_CLASSES.items():
-            assert cls.__module__ == f"analytics.activities.{key}", key
+            assert cls.__module__ == f"analytics.activities.{key.lower()}", key
             assert cls.definition.key == cls.key == key
 
     @pytest.mark.parametrize("key", sorted(ON_HOLD))
@@ -181,7 +186,7 @@ class TestRegistry:
         dead = {"video_clip_recorder", "create_result_events", "user_data",
                 "parameters_data", "violation_id_data", "is_activity_active"}
         # OpenCV is allowed in exactly one module, and only for line/box geometry.
-        geometry = {"entry_exit_WLE_logs.py": "cv2"}
+        geometry = {"entry_exit_wle_logs.py": "cv2"}
         root = pathlib.Path(__file__).resolve().parents[1] / "analytics" / "activities"
         offenders = []
         for path in root.glob("*.py"):

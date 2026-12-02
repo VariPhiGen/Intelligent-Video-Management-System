@@ -33,12 +33,10 @@ from datetime import datetime, timezone
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
 from ..models import (
-    Camera,
     CameraRegistration,
     CameraRegistrationBody,
     CameraRegistrationResponse,
@@ -54,6 +52,7 @@ from ..services.policy import require_capability
 # than re-implemented so the two surfaces cannot drift. cameras.py does not
 # import this module, so there is no cycle.
 from .cameras import _get_camera_or_404
+from ..services import sitemap_store
 
 log = structlog.get_logger(__name__)
 
@@ -92,7 +91,7 @@ async def _sitemap_or_404(sitemap_id: int, db: AsyncSession) -> Sitemap:
     """The plan being registered against. A 404 here means the operator's map
     was deleted mid-calibration, which is worth saying plainly rather than
     failing later on a foreign key."""
-    plan = (await db.execute(select(Sitemap).where(Sitemap.id == sitemap_id))).scalars().first()
+    plan = await sitemap_store.get(db, sitemap_id)
     if plan is None:
         raise HTTPException(404, "Sitemap not found")
     return plan
@@ -111,19 +110,13 @@ async def list_camera_registrations(
     against both.
     """
     camera = await _get_camera_or_404(camera_id, db)
-    rows = (await db.execute(
-        select(CameraRegistration)
-        .where(CameraRegistration.camera_id == camera.id)
-        .order_by(CameraRegistration.sitemap_id, CameraRegistration.preset_token)
-    )).scalars().all()
+    rows = await sitemap_store.registrations_for_camera(db, camera.id)
 
     # Scale is per plan, so resolve each plan once rather than per row.
     scales: dict[int, float | None] = {}
     for row in rows:
         if row.sitemap_id not in scales:
-            plan = (await db.execute(
-                select(Sitemap).where(Sitemap.id == row.sitemap_id)
-            )).scalars().first()
+            plan = await sitemap_store.get(db, row.sitemap_id)
             scales[row.sitemap_id] = hg.plan_scale_metres(plan.calibration if plan else None)
     return [_to_response(row, scale_m=scales[row.sitemap_id]) for row in rows]
 
@@ -140,11 +133,7 @@ async def list_plan_registrations(
     """
     plan = await _sitemap_or_404(sitemap_id, db)
     scale_m = hg.plan_scale_metres(plan.calibration)
-    rows = (await db.execute(
-        select(CameraRegistration)
-        .where(CameraRegistration.sitemap_id == sitemap_id)
-        .order_by(CameraRegistration.camera_id, CameraRegistration.preset_token)
-    )).scalars().all()
+    rows = await sitemap_store.registrations_on_plan(db, sitemap_id)
     return [_to_response(row, scale_m=scale_m) for row in rows]
 
 
@@ -196,13 +185,8 @@ async def upsert_camera_registration(
     principal = await get_principal(request)
     actor = getattr(principal, "username", None) or getattr(principal, "sub", None)
 
-    existing = (await db.execute(
-        select(CameraRegistration).where(
-            CameraRegistration.camera_id == camera.id,
-            CameraRegistration.sitemap_id == body.sitemap_id,
-            CameraRegistration.preset_token == body.preset_token,
-        )
-    )).scalars().first()
+    existing = await sitemap_store.registration(db, camera.id, body.sitemap_id,
+                                                body.preset_token)
 
     if existing is None:
         existing = CameraRegistration(
@@ -260,17 +244,12 @@ async def delete_camera_registration(
     detecting.
     """
     camera = await _get_camera_or_404(camera_id, db)
-    row = (await db.execute(
-        select(CameraRegistration).where(
-            CameraRegistration.id == registration_id,
-            CameraRegistration.camera_id == camera.id,
-        )
-    )).scalars().first()
+    row = await sitemap_store.camera_registration(db, registration_id, camera.id)
     if row is None:
         raise HTTPException(404, "Registration not found for this camera")
 
     sitemap_id, preset_token = row.sitemap_id, row.preset_token
-    await db.execute(delete(CameraRegistration).where(CameraRegistration.id == registration_id))
+    await sitemap_store.delete_registration(db, registration_id)
     await db.commit()
 
     log.info("camera.registration_removed", slug=camera.slug, sitemap_id=sitemap_id,

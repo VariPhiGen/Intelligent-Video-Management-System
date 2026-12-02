@@ -25,7 +25,6 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from ..db import get_db
@@ -38,6 +37,7 @@ from ..services import audit as audit_svc
 from ..services.bridge import apply_ha_config, get_bridge, ha_settings
 from ..services.bridge.homeassistant import HaDriver
 from ..services.policy import require_capability
+from ..services import peripheral_store
 
 router = APIRouter(prefix="/ha", tags=["homeassistant"])
 
@@ -157,10 +157,7 @@ async def delete_connection(request: Request,
 
 async def _bound(db) -> dict[str, str]:
     """entity_id -> peripheral slug, for every HA binding."""
-    rows = (await db.execute(
-        select(PeripheralBinding.address, Peripheral.slug)
-        .join(Peripheral, Peripheral.id == PeripheralBinding.peripheral_id)
-        .where(PeripheralBinding.driver == "homeassistant"))).all()
+    rows = await peripheral_store.ha_bound(db)
     return {address: slug for address, slug in rows}
 
 
@@ -215,9 +212,7 @@ async def import_entities(body: HaImportIn, request: Request,
                             "peripheral": bound[item.entity_id]})
             continue
         name = (item.name or entity["name"]).strip()[:120]
-        dup = (await db.execute(select(Peripheral.id).where(
-            func.lower(Peripheral.name) == name.lower()))).first()
-        if dup is not None:
+        if await peripheral_store.name_taken(db, name):
             results.append({"entity_id": item.entity_id, "result": "name_taken",
                             "name": name})
             continue

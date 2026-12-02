@@ -49,7 +49,11 @@ _KEEP_RESP = {
 }
 
 
-@router.api_route("/{path:path}", methods=["GET", "HEAD"])
+# Out of the OpenAPI schema: a media relay, not an API — and a multi-method
+# api_route() would otherwise give GET and HEAD one duplicate operation ID.
+# Kept as ONE decorator: test_router_authz_wiring pins this unauthenticated
+# router to a single route.
+@router.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def proxy(path: str, request: Request) -> StreamingResponse:
     """Proxy /hls/<path> → <MEDIAMTX_HLS_URL>/<path>, streaming the response and
     forwarding the query string (LL-HLS blocking-reload params) verbatim."""

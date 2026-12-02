@@ -37,15 +37,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.services import search_scope as ss  # noqa: E402
-from backend.services.search_scope import (  # noqa: E402
-    CHUNK_SECONDS,
-    FRESH_MARGIN_SECONDS,
-    _to_ms,
-    build_index,
-    resolve,
-    retained_window,
-)
+from backend.services.search import search_scope as ss  # noqa: E402
+from backend.services.search.search_scope import CHUNK_SECONDS, FRESH_MARGIN_SECONDS, _to_ms, build_index, resolve, retained_window
 
 NOW = int(datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
 MIN = 60_000

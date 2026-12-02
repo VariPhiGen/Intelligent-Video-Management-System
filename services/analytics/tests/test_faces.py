@@ -22,7 +22,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from analytics.faces import FACE_MODELS, FaceReader         # noqa: E402
+from analytics.face_embedding import FACE_MODELS, FaceReader         # noqa: E402
 from analytics.pipeline import FACE_DOMAIN                  # noqa: E402
 
 

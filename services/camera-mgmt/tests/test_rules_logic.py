@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.services import rules  # noqa: E402
+from backend.services.rules import rules  # noqa: E402
 
 
 def ev(**kw):

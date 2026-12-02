@@ -30,6 +30,7 @@ Run (from services/camera-mgmt): python -m pytest tests -q
 """
 from __future__ import annotations
 
+import os
 import sys
 import time
 import uuid
@@ -38,6 +39,11 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+
+# Before anything imports backend.config: never read a .env. From the repo
+# root that file is the live deployment's config, and settings such as
+# DEEPSTREAM_SYNC_ENABLED=true change which detection engine the code assumes.
+os.environ.setdefault("VMS_SETTINGS_NO_ENV_FILE", "1")
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -377,14 +383,9 @@ class StubRedis:
 
 def _outbound_modules():
     """Service modules that hold an httpx client to another service."""
-    from backend.services import (
-        analytics_client,
-        frames_client,
-        motion_client,
-        nvr_client,
-        relay,
-        smartsearch_client,
-    )
+    from backend.services.analytics import analytics_client, frames_client, motion_client
+    from backend.services import nvr_client, relay
+    from backend.services.search import smartsearch_client
 
     return [relay, nvr_client, motion_client, analytics_client,
             frames_client, smartsearch_client]
@@ -475,7 +476,7 @@ def app(db, monkeypatch):
     # so the name is bound in THEIR module namespace and patching redis_client
     # alone leaves them dialling a real Valkey — which the network guard below
     # turns into an AssertionError rather than a mystery.
-    for name in ("audit", "health", "scan_manager", "rules_engine"):
+    for name in ("audit", "health", "discovery.scan_manager", "rules.rules_engine"):
         module = __import__(f"backend.services.{name}", fromlist=[name])
         if hasattr(module, "get_redis"):
             monkeypatch.setattr(module, "get_redis", _get_redis)

@@ -6,26 +6,16 @@
  * the single place to set them. Do not hardcode a product name here — the
  * defaults below are only what a build with no environment falls back to.
  *
- * Change the subtitle here (BRAND) and the logo IMAGES at
- * `src/assets/logo-light.svg` / `logo-dark.svg` (the shared masters), and every
- * in-app surface updates: the sidebar, the auth loader, and the top bar's
- * site chip.
- *
- * TO REBRAND, drop your own `logo-light.png` / `logo-dark.png` beside the SVG
- * masters — the two formats live side by side and only the `url()` extensions
- * decide which is live. Change them in `styles/global.css` (`.brand-mark`, two
- * places: the base rule and the dark override) and in the Keycloak theme's
- * `vms.css` (`.v-logo`, same two), then run `./scripts/sync-brand.sh`. The two
- * are NOT interchangeable in shape: the SVGs are square 48x48 and use
- * `--brand-aspect: 1` in both themes, so a wide wordmark also means setting
- * `--brand-aspect` to its true ratio on the dark override (and the matching
- * explicit width on the Keycloak `.v-logo`).
+ * Both themes currently use `src/assets/variphi-mark.svg`. Its aspect ratio is
+ * configured in `styles/system.css` and the Keycloak theme's `vms.css`.
+ * Run `./scripts/sync-brand.sh` after changing the master image to update
+ * the login page. The original logo-light/logo-dark assets remain available.
  *
  * Your own mark is yours; the AGPL grant on this code carries no trademark
  * rights in anyone else's.
  *
  * The mark is theme-aware: the two variants are swapped by the `.brand-mark` CSS
- * on `html[data-theme]` (see styles/global.css), so it can't be an <img> — it's
+ * on `html[data-theme]` (see styles/system.css), so it can't be an <img> — it's
  * a background-image on a sized <span>. The Keycloak sign-in screen is a separate
  * service that needs its own copies of the images, so after editing a master run
  * `./scripts/sync-brand.sh` to propagate them there.

@@ -2,7 +2,8 @@
  * PresetViewScope.tsx — "which view am I configuring?" above Zones & Analytics and AI Config on a PTZ camera.
  *
  * Each preset is a fixed-camera view with its own zones, tripwires and rules (backend services/ptz_views). Pick the
- * whole camera or a preset; the tabs below then edit THAT config, drawn on the preset's own reference picture —
+ * whole camera or a preset — one chip each, wrapping so the picked one is always in sight, and only a preset that
+ * watches something says what; the tabs below then edit THAT config, drawn on the preset's own reference picture —
  * not on wherever the camera happens to point right now. Once any preset has a rule, the camera's AI follows its
  * presets: a preset's rules run only while the camera is confirmed there, and nothing runs between presets.
  *
@@ -18,7 +19,7 @@ import type { AnalyticsConfig, Camera, PtzArchivedView, PtzPreset } from '@/lib/
 import { AuthImg } from '@/components/AuthImage';
 import { ptzApi } from '@/lib/ptz';
 import { useToast } from '@/components/Toast';
-import { aiText, cameraTarget, followsPresets, presetTarget, type AnalyticsTarget } from './analytics/analyticsTarget';
+import { aiText, cameraTarget, followsPresets, presetTarget, reviewText, type AnalyticsTarget } from './analytics/analyticsTarget';
 
 const when = (s?: string | null) => (s ? new Date(s).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -117,11 +118,8 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
   const base = preset ? `/cameras/${camera.id}/ptz/presets/${encodeURIComponent(preset.token)}` : '';
   const rv = preset?.review;
   const reviewBanner = preset && rv && (
-    <div role="status" style={{ flexBasis: '100%', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8,
-                                 padding: '8px 10px', borderRadius: 6, fontSize: 12.5,
-                                 background: rv.paused ? 'rgba(245, 158, 11, 0.12)' : 'rgba(37, 99, 235, 0.08)',
-                                 border: `1px solid ${rv.paused ? 'var(--warn, #f59e0b)' : 'var(--accent, #2563eb)'}` }}>
-      <span style={{ flex: '1 1 320px' }}>
+    <div role="status" className={`pvs-review${rv.paused ? ' paused' : ''}`}>
+      <span className="pvs-review-text">
         <b>{rv.state === 'awaiting_picture' ? 'This preset was re-stored on the camera'
           : rv.paused ? 'Check these zones — this preset’s rules are paused' : 'Zones moved with the view'}</b>
         {' — '}{rv.note}{rv.at ? ` (${rv.reason}, ${when(rv.at)})` : ''}.
@@ -129,41 +127,40 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
         {rv.state === 'awaiting_picture' && ' Go to the preset and take a picture to line them up now.'}
       </span>
       {preset.has_previous_reference && (
-        <button className="btn sm" onClick={() => setShowBefore(b => !b)}>{showBefore ? 'Hide before' : 'Show before'}</button>
+        <button className="btn-ghost btn-sm" onClick={() => setShowBefore(b => !b)}>{showBefore ? 'Hide before' : 'Show before'}</button>
       )}
-      {rv.can_undo && <button className="btn sm" disabled={busy} onClick={() => review('undo')}>Put zones back</button>}
+      {rv.can_undo && <button className="btn-ghost btn-sm" disabled={busy} onClick={() => review('undo')}>Put zones back</button>}
       {rv.state !== 'awaiting_picture' && (
-        <button className="btn sm primary" disabled={busy} onClick={() => review('accept')}>Zones are right</button>
+        <button className="btn-primary btn-sm" disabled={busy} onClick={() => review('accept')}>Zones are right</button>
       )}
       {showBefore && preset.has_previous_reference && (
-        <div style={{ flexBasis: '100%' }}>
-          <div style={{ fontSize: 11.5, color: 'var(--text2)', marginBottom: 4 }}>Before the view changed (the zones were drawn on this):</div>
-          <AuthImg path={`${base}/previous-reference`} alt="Before" style={{ maxWidth: 480, width: '100%', borderRadius: 4 }} />
+        <div className="pvs-before">
+          <div className="pvs-note">Before the view changed (the zones were drawn on this):</div>
+          <AuthImg path={`${base}/previous-reference`} alt="Before" />
         </div>
       )}
     </div>
   );
 
   const archivedList = archived.length > 0 && (
-    <div style={{ flexBasis: '100%', fontSize: 12 }}>
-      <button className="btn sm" onClick={() => setShowArchived(v => !v)}
+    <div className="pvs-archived">
+      <button className="btn-ghost btn-sm" aria-expanded={showArchived} onClick={() => setShowArchived(v => !v)}
               title="Zones and rules of presets that were deleted — copy them onto a preset instead of drawing again">
         Deleted presets ({archived.length}) {showArchived ? '▴' : '▾'}
       </button>
       {showArchived && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 8 }}>
+        <div className="pvs-archived-list">
           {archived.map(a => (
-            <div key={a.id} className="card" style={{ width: 220, padding: 8 }}>
-              {a.has_picture && <AuthImg path={`/cameras/${camera.id}/ptz/archived-views/${a.id}/picture`} alt={a.name}
-                                         style={{ width: '100%', borderRadius: 4 }} />}
-              <div style={{ fontWeight: 600, marginTop: 4 }}>{a.name}</div>
-              <div style={{ color: 'var(--text2)', fontSize: 11.5 }}>{aiText(a)} · {a.reason || 'deleted'} {when(a.archived_at)}</div>
-              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                <button className="btn sm" disabled={busy || !preset}
+            <div key={a.id} className="pvs-archived-card">
+              {a.has_picture && <AuthImg path={`/cameras/${camera.id}/ptz/archived-views/${a.id}/picture`} alt={a.name} />}
+              <b>{a.name}</b>
+              <div className="pvs-note">{aiText(a)} · {a.reason || 'deleted'} {when(a.archived_at)}</div>
+              <div className="pvs-actions">
+                <button className="btn-ghost btn-sm" disabled={busy || !preset}
                         title={preset ? `Copy onto ${preset.name || preset.token} — lined up with its picture, for you to check`
-                          : 'Pick a preset in View first'}
+                          : 'Pick a preset above first'}
                         onClick={() => copyArchived(a)}>{preset ? `Copy to ${preset.name || preset.token}` : 'Copy to…'}</button>
-                <button className="btn sm" onClick={() => forgetArchived(a)}>Forget</button>
+                <button className="btn-ghost btn-sm" onClick={() => forgetArchived(a)}>Forget</button>
               </div>
             </div>
           ))}
@@ -172,38 +169,70 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
     </div>
   );
 
+  const pick = (v: string) => { setNight(false); onView(v); };
+  const pictureAt = preset && (night ? preset.reference_night_at : preset.reference_at);
   const bar = (
-    <div className="d-hint" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-      <b style={{ fontSize: 12.5 }}>View</b>
-      <select value={preset ? preset.token : 'camera'} onChange={e => { setNight(false); onView(e.target.value); }}
-              title="Each preset is its own view with its own zones and rules">
-        <option value="camera">Whole camera{following ? ' (not used while presets have rules)' : ''}</option>
-        {(presets || []).map(p => (
-          <option key={p.token} value={p.token}>{p.name || `Preset ${p.token}`} — {aiText(p)}{p.review?.paused ? ' — ⚠ check zones' : ''}</option>
-        ))}
-      </select>
-      {preset && <>
-        <span style={{ fontSize: 12, color: 'var(--text2)' }}>
-          Drawing on {preset.name || preset.token}'s {night ? 'night' : 'day'} picture
-          {(night ? preset.reference_night_at : preset.reference_at) ? ` (${when(night ? preset.reference_night_at : preset.reference_at)})` : ' (none yet — the small thumbnail)'}
+    <section className="pvs" aria-label="View to configure">
+      <div className="pvs-head">
+        <b>View</b>
+        <span className={`pvs-mode${following ? ' on' : ''}`}>{following ? 'AI follows presets' : 'AI uses camera-wide rules'}</span>
+        <span className="pvs-note">
+          {following
+            ? 'A preset’s rules run only while the camera is confirmed there; nothing runs while it moves or between presets.'
+            : 'Give a preset zones and rules to make this camera’s AI follow its presets (each preset watched like a fixed camera).'}
         </span>
-        {preset.reference_at && preset.reference_night_at && (
-          <button className="btn sm" onClick={() => setNight(n => !n)}>{night ? 'Show day' : 'Show night'}</button>
-        )}
-        <button className="btn sm" disabled={busy} onClick={goto}>Go to preset</button>
-        <button className="btn sm" disabled={busy} onClick={takePicture}
-                title="Take this preset's picture now (the camera must be at the preset). Day and night are kept apart.">
-          Take picture now
-        </button>
-      </>}
-      {reviewBanner}
-      <div style={{ flexBasis: '100%', fontSize: 11.5, color: 'var(--text3, #8a94a6)' }}>
-        {following
-          ? 'This camera’s AI follows its presets: a preset’s rules run only while the camera is confirmed there; nothing runs while it moves or between presets.'
-          : 'Give a preset zones and rules to make this camera’s AI follow its presets (each preset watched like a fixed camera).'}
       </div>
+      <div className="pvs-chips" role="radiogroup" aria-label="View">
+        <button type="button" role="radio" aria-checked={!preset} className={`pvs-chip${preset ? '' : ' on'}`}
+                title={following ? 'Not used while presets have rules' : 'The same zones and rules wherever the camera points'}
+                onClick={() => pick('camera')}>
+          Camera-wide rules
+        </button>
+        {presets === null && <span className="pvs-note">Loading presets…</span>}
+        {(presets || []).map(p => {
+          const label = p.name || `Preset ${p.token}`;
+          const flag = reviewText(p);
+          const ai = !!(p.ai?.zones || p.ai?.tripwires || p.ai?.rules);
+          return (
+            <button type="button" role="radio" key={p.token} aria-checked={preset?.token === p.token}
+                    className={`pvs-chip${preset?.token === p.token ? ' on' : ''}${ai ? ' has-ai' : ''}${p.review?.paused ? ' warn' : ''}`}
+                    title={flag ? `${label} — ${flag}` : 'Its own view, with its own zones and rules'}
+                    onClick={() => pick(p.token)}>
+              {label}
+              {/* Only a preset that watches something says so: twenty "no AI" labels are noise. */}
+              {ai && <span className="pvs-chip-ai">{aiText(p)}</span>}
+              {flag && <span className="pvs-chip-flag">{p.review?.paused ? '⚠ check zones' : 'zones moved'}</span>}
+            </button>
+          );
+        })}
+      </div>
+      {following && !preset && (
+        <div className="pvs-note">This camera uses preset rules. Select a preset to view its activities.</div>
+      )}
+      {presets !== null && presets.length === 0 && (
+        <div className="pvs-note">This camera has no presets yet. Save one on the PTZ tab to give it its own zones and rules.</div>
+      )}
+      {preset && (
+        <div className="pvs-detail">
+          <span className="pvs-detail-text">
+            Drawing on <b>{preset.name || preset.token}</b>’s {night ? 'night' : 'day'} picture
+            {pictureAt ? ` (${when(pictureAt)})` : ' (none yet — the small thumbnail)'}
+          </span>
+          <span className="pvs-actions">
+            {preset.reference_at && preset.reference_night_at && (
+              <button className="btn-ghost btn-sm" onClick={() => setNight(n => !n)}>{night ? 'Show day' : 'Show night'}</button>
+            )}
+            <button className="btn-ghost btn-sm" disabled={busy} onClick={goto}>Go to preset</button>
+            <button className="btn-ghost btn-sm" disabled={busy} onClick={takePicture}
+                    title="Take this preset's picture now (the camera must be at the preset). Day and night are kept apart.">
+              Take picture now
+            </button>
+          </span>
+        </div>
+      )}
+      {reviewBanner}
       {archivedList}
-    </div>
+    </section>
   );
 
   if (preset && cfg === null) return <>{bar}<div className="empty">Loading {preset.name || preset.token}…</div></>;

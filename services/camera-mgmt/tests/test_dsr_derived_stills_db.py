@@ -98,13 +98,13 @@ def migrated():
             await conn.close()
     if _run(_count()):
         pytest.skip("ANNOTATIONS_TEST_DB is not empty; refusing to migrate it")
-    command.upgrade(_cfg(), "048")
+    command.upgrade(_cfg(), "head")
     yield
 
 
 @pytest.fixture
 def nvr(migrated, monkeypatch):
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
 
     state = {"deleted": [], "ok": True}
 
@@ -136,7 +136,7 @@ def _seed_annotation(captured, camera=CAMERA):
 
 
 def _erase_annotations(frm, to, slug=CAMERA):
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
 
     async def go(s):
         return await annotation_store.erase_range(s, slug, frm, to)
@@ -144,7 +144,7 @@ def _erase_annotations(frm, to, slug=CAMERA):
 
 
 def _erase_frames(frm, to, slug=CAMERA):
-    from backend.services import dataset_frames
+    from backend.services.datasets import dataset_frames
 
     async def go(s):
         return await dataset_frames.erase_range(s, slug, frm, to)

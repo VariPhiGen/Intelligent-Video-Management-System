@@ -2,7 +2,7 @@
 """onvif-sim — a camera that answers ONVIF, so onboarding can be tested.
 
 WHAT IT HAS TO SATISFY. Not "ONVIF" in general — specifically the four calls
-`services/onvif_probe.py::_probe_sync` makes, in the order it makes them:
+`services/onvif/onvif_probe.py::_probe_sync` makes, in the order it makes them:
 
     ONVIFCamera(ip, port, user, password, adjust_time=True)
     dev = cam.create_devicemgmt_service();  dev.GetDeviceInformation()

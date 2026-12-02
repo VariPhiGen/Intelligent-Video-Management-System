@@ -26,7 +26,7 @@ export function CameraEventCard({ card, fresh, canPlayback, onOpenPlayback, onOp
         <div className="panel-head-l" style={{ minWidth: 0 }}>
           <div style={{ minWidth: 0 }}>
             <button className="aev-card-title" onClick={onOpen}>{camera.name}</button>
-            <div className="panel-sub aev-mono">{camera.slug}</div>
+            <div className="panel-sub">{card.last_event_at ? `Last event: ${new Date(card.last_event_at).toLocaleString()}` : 'No events recorded yet'}</div>
           </div>
         </div>
         <div className="panel-actions">
@@ -35,12 +35,12 @@ export function CameraEventCard({ card, fresh, canPlayback, onOpenPlayback, onOp
         </div>
       </div>
       <div className="panel-body aev-card-body">
-        <div className="aev-configured">
-          <span className="aev-label">Configured</span>
+        <details className="aev-config-details">
+          <summary>{activities.length} configured {activities.length === 1 ? 'activity' : 'activities'}</summary>
           <div className="aev-chips">
             {activities.map(a => <ActivityChip key={a.key} label={a.label} color={a.color} />)}
           </div>
-        </div>
+        </details>
         <div className="aev-label" style={{ marginTop: 'var(--s3)' }}>Recent events</div>
         {events.length ? (
           <ul className="aev-card-list">

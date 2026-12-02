@@ -4,6 +4,7 @@
  * backend's `detail` string.
  */
 import { authHeaders } from './auth';
+import { getHlsPort } from './liveConfig';
 
 const API = '/api';
 
@@ -118,6 +119,9 @@ export async function apiDownload(path: string, fallbackName: string, forceName 
 /**
  * HLS playlist URL for a relay slug (Caddy path on TLS, direct port on HTTP).
  *
+ * The direct port is the one /api/auth/config reported (HLS_PUBLIC_PORT,
+ * default 8988). See liveConfig.ts for why it is not a constant.
+ *
  * `variant: 'sub'` addresses the camera's low-resolution second stream, which
  * the relay publishes as `<slug>_sub` when that track is switched on. It is the
  * same path shape — the relay does not care which of a camera's streams it is
@@ -126,7 +130,7 @@ export async function apiDownload(path: string, fallbackName: string, forceName 
 export function hlsSrc(slug: string, variant: 'main' | 'sub' = 'main'): string {
   const path = variant === 'sub' ? `${slug}_sub` : slug;
   if (location.protocol === 'https:') return `/hls/${path}/index.m3u8`;
-  return `http://${location.hostname}:8988/${path}/index.m3u8`;
+  return `http://${location.hostname}:${getHlsPort()}/${path}/index.m3u8`;
 }
 
 /**

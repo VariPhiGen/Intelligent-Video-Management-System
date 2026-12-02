@@ -97,7 +97,7 @@ def migrated():
             await conn.close()
     if _run(_count()):
         pytest.skip("ANNOTATIONS_TEST_DB is not empty; refusing to migrate it")
-    command.upgrade(_cfg(), "048")
+    command.upgrade(_cfg(), "head")
     yield
 
 

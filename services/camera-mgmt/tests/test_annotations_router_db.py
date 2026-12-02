@@ -114,7 +114,7 @@ def migrated():
             await conn.close()
     if _run(_count()):
         pytest.skip("ANNOTATIONS_TEST_DB is not empty; refusing to migrate it")
-    command.upgrade(_cfg(), "048")
+    command.upgrade(_cfg(), "head")
     yield
 
 
@@ -364,7 +364,7 @@ def test_total_counts_the_whole_match_not_the_page(migrated):
 
 
 def _coco(**kw):
-    from backend.services import annotation_export
+    from backend.services.annotations import annotation_export
 
     async def go(session):
         return await annotation_export.build_coco(session, **kw)
@@ -479,7 +479,7 @@ def test_keeping_clears_the_deadline_and_records_why(migrated):
 def test_a_kept_annotation_survives_the_sweep(migrated):
     """The whole point: before 048 every annotation was swept because nothing
     could reach the exemption."""
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
     aid = _seed("forklift")
     _run(_execute("UPDATE annotations SET expires_at = now() - interval '1 day'"
                   " WHERE id = $1", aid))

@@ -157,7 +157,7 @@ export function AnalyticsTab({ camera, onSaved, target = cameraTarget(camera) }:
           </div>
         </div>
 
-        <PolygonEditor cameraId={camera.id} snapshotPath={target.snapshotPath} polygons={editorShapes}
+        <PolygonEditor cameraId={camera.id} snapshotPath={target.snapshotPath} onRetake={target.retakePicture} polygons={editorShapes}
           drawing={drawing}
           drawMode={drawKind === 'tripwire' ? 'line' : 'polygon'}
           drawColor={drawing ? nextRegionColor : undefined}

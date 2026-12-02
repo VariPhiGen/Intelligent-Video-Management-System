@@ -30,7 +30,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from api.server import create_app  # noqa: E402
-from index.faces import MAX_QUERY_PHOTOS, Face, fuse  # noqa: E402
+from index.face_search import MAX_QUERY_PHOTOS, Face, fuse  # noqa: E402
 
 
 def unit(*xs: float) -> np.ndarray:

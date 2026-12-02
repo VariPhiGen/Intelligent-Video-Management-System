@@ -27,7 +27,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from api import server  # noqa: E402
+from api import cameras_api, server  # noqa: E402
 
 
 class _Index:
@@ -57,7 +57,7 @@ def wired(monkeypatch):
 
 
 async def _names(**kw):
-    return [c["name"] for c in (await server.list_cameras())["cameras"]]
+    return [c["name"] for c in (await cameras_api.list_cameras())["cameras"]]
 
 
 @pytest.mark.asyncio
@@ -70,7 +70,7 @@ async def test_a_camera_recording_but_not_yet_indexed_is_listed(wired):
 @pytest.mark.asyncio
 async def test_it_is_reported_as_recording_not_as_a_husk(wired):
     wired(indexed=[], recording=["gate-a1b2"])
-    cam = (await server.list_cameras())["cameras"][0]
+    cam = (await cameras_api.list_cameras())["cameras"][0]
     assert cam["recording"] is True
     assert cam["rtsp_url"].endswith("gate-a1b2")
 

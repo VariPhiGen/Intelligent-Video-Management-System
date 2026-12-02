@@ -22,7 +22,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.services import smartsearch_sync  # noqa: E402
+from backend.services.search import smartsearch_sync  # noqa: E402
 from backend.services import retention_units  # noqa: E402
 from backend.config import settings  # noqa: E402
 

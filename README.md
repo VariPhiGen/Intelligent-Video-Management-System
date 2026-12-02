@@ -66,12 +66,13 @@ the camera image; colours are relative to the busiest spot in that period.
 ### Explore AI analytics
 
 The AI Detections dashboard brings detection volume, camera activity, and
-object breakdowns into one view. The Events tab provides a separate activity
-feed for reviewing what happened and opening the associated footage.
+object breakdowns into one view. The Events tab is an event log: filter by
+camera, activity and time, read a summary of the matching events with charts
+by hour and by activity, and open the recording behind any event.
 
 [![Variphi AI Detections dashboard with detection metrics, hourly activity charts, and top cameras](assets/screenshots/ai-detections.png)](assets/screenshots/ai-detections.png)
 
-[![Variphi AI Events dashboard showing recorded camera activity and event review tools](assets/screenshots/ai-events.png)](assets/screenshots/ai-events.png)
+[![Variphi AI Events log with camera, activity and time filters, an event summary, events-over-time and by-activity charts, and Open Playback links](assets/screenshots/ai-events.png)](assets/screenshots/ai-events.png)
 
 ---
 
@@ -94,7 +95,7 @@ feed for reviewing what happened and opening the associated footage.
 | ✅ | Live view (HLS), single- and multi-camera timeline playback |
 | ✅ | Clip and snapshot export; HEVC→H.264 transcode at extraction time |
 | 🚧 | H.265 live view — recording and playback work; the live tile cannot decode HEVC in-browser |
-| 🗓️ | PTZ control — pan / tilt / zoom and presets over the ONVIF PTZ service |
+| ✅ | PTZ control over ONVIF — pan / tilt / zoom, click-to-centre, presets with thumbnails, per-preset AI settings; a server-side watchdog stops every move |
 
 ### Detection and search
 
@@ -125,28 +126,24 @@ feed for reviewing what happened and opening the associated footage.
 | ✅ | Opt-in TLS front door (Caddy) |
 | ✅ | Boot resilience for unattended appliances |
 | ✅ | Peripheral inventory — barriers, relays, PLCs, UPS |
-| 🗓️ | Peripherals rule engine — evaluate events against rules and raise alerts |
-| 🗓️ | Outbound bridge — alerts to MQTT / Home Assistant, and on to field devices |
+| ✅ | Rule engine — events raise alerts; a rule moves a device only while armed, behind a global kill switch |
+| ✅ | Outbound bridge — rule actions over MQTT, Home Assistant or a webhook, with an optional Modbus translator (`mqtt-modbus`) and device gateway (`device-gateway`); test the wiring on site before relying on it |
+| ✅ | Event delivery — AI events, alerts and camera status to webhook, Kafka, email, Slack, Telegram, SFTP or Label Studio |
 
 ### Roadmap
 
-The next block of work is the **peripherals event spine** — turning the
-detections the analytics service already produces into actions a site can take.
-The event spine (layer 1) shipped in September 2026. Layers 2 to 4 are designed
-and awaiting implementation — nothing above layer 1 is wired up yet:
+The **peripherals event spine**, which turns the detections the analytics
+service produces into actions a site can take, is wired end to end:
 
 ```
-1. EVENT PRODUCTION   motion / smartsearch / analytics ──▶ analytics_events   ✅ shipped
-2. RULE EVALUATION    analytics_events ──▶ alert_rules  ──▶ alerts            🗓️ designed
-3. OUTBOUND BRIDGE    alerts ──▶ MQTT / Home Assistant  ──▶ device            🗓️ designed
-4. FIELD LAYER        Home Assistant ──Modbus──▶ barrier / PLC / UPS          🗓️ designed
+1. EVENT PRODUCTION   motion / smartsearch / analytics ──▶ analytics_events          ✅ shipped
+2. RULE EVALUATION    analytics_events ──▶ alert_rules  ──▶ alerts                   ✅ shipped
+3. OUTBOUND BRIDGE    alerts ──▶ MQTT / Home Assistant / webhook ──▶ device          ✅ shipped
+4. FIELD LAYER        mqtt-modbus / device-gateway / Home Assistant ──▶ relay, PLC   ✅ shipped
 ```
 
-**PTZ control** is the other near-term addition: pan, tilt, zoom and presets
-driven over the ONVIF PTZ service.
-
-**Vision-language search** is the larger one, and the bigger change to how
-search works. Smart Search today embeds crops with CLIP (`ViT-B-32`). CLIP
+**Vision-language search** is the main piece of work ahead, and the bigger
+change to how search works. Smart Search today embeds crops with CLIP (`ViT-B-32`). CLIP
 matches *appearance*: "man in a red jacket" works, because that is a property of
 one object in one frame. What it cannot represent is a relationship or an event
 — "someone leaving a bag by the gate" is two objects, an interaction, and a
@@ -203,6 +200,8 @@ registered camera is simply shown as "In relay".
 | `frames` | FastAPI + OpenCV | 8014 (localhost) | Frame broker: decodes each camera once into shared memory, so motion and analytics see the same pixels (compose profile `frames`) |
 | `analytics` | FastAPI + YOLO (OpenVINO/CPU) | 8015 (localhost) | Opt-in per-camera detection — people, vehicles, plates, faces — sent to the search index (profile `analytics`) |
 | `smartsearch` | FastAPI + pgvector | 8013 (localhost) | Forensic search index: search by description, plate or face photo (profile `search`) — see `services/smartsearch/README.md` |
+| `mqtt-modbus` | Python | — | One MQTT topic to one Modbus RTU coil, e.g. a siren relay (profile `modbus`) — read the safety section of `services/mqtt-modbus/README.md` before wiring |
+| `device-gateway` | Python (standard library) | 8099 (localhost) | Called by the webhook driver; speaks Modbus TCP and multicast to devices (profile `gateway`) |
 | `../deploy` | MediaMTX | 8654/8988/9987 | Single camera pull, RTSP+HLS fan-out (`deploy/mediamtx.yml`) |
 | `../deploy` | Keycloak | 8085 | OIDC identity — the single login (`deploy/keycloak/`, realm `vms`) |
 | — | Postgres / Valkey | 5433 / 6380 | Registry+IdP storage / stream health (Valkey speaks Redis' protocol; the service, `REDIS_URL` and the `redis://` scheme keep their names) |

@@ -296,3 +296,27 @@ async def test_dev_auth_when_on_admits_an_anonymous_caller(client, monkeypatch):
     monkeypatch.setattr(settings, "dev_auth", True)
     r = await client.get("/api/cameras")
     assert r.status_code == 200
+
+
+# ── Live-view HLS port ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("dev_auth", [False, True], ids=["oidc", "dev"])
+async def test_auth_config_carries_the_hls_port_in_both_modes(client, monkeypatch, dev_auth):
+    """The SPA builds plain-HTTP live-view URLs from this port. Dev mode needs
+    it as much as OIDC mode. Omitting it there would send every dev install
+    back to a hardcoded port, which is the coupling this field removes."""
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "dev_auth", dev_auth)
+    monkeypatch.setattr(settings, "hls_public_port", 19988)
+    r = await client.get("/api/auth/config")
+    assert r.status_code == 200
+    assert r.json()["hls_port"] == 19988
+
+
+async def test_the_hls_port_defaults_to_the_published_appliance_port():
+    """An install that sets nothing keeps the port it has always published.
+    Changing this default would break live view on every existing appliance."""
+    from backend.config import Settings
+
+    assert Settings.model_fields["hls_public_port"].default == 8988

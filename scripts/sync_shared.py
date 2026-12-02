@@ -82,6 +82,19 @@ ARTIFACTS = [
     (SEARCH / "index" / "hardware.py", [
         ANALYTICS / "analytics" / "hardware.py",
     ]),
+
+    # ── the face-model fetcher
+    #
+    # Both services load the OpenCV Zoo face models from the same
+    # `search_models` volume, so both need the downloader and its pinned
+    # digests. A digest updated in one copy and not the other fails no test in
+    # either service; it fails on an appliance, as a model that never installs.
+    # Owned by smartsearch, where it was written and where its tests live
+    # (tests/test_face_weights.py). It used to be two hand-kept identical
+    # files checked only by tests/test_face_weights_parity.py.
+    (SEARCH / "index" / "face_weights.py", [
+        ANALYTICS / "analytics" / "face_weights.py",
+    ]),
 ]
 
 # COMMENTS, NOT A DOCSTRING. A string literal here would be a second module
@@ -121,7 +134,7 @@ def main() -> int:
     drifted: list[str] = []
     for src, dests in ARTIFACTS:
         if not src.is_file():
-            print(f"sync_motion: source missing: {src}")
+            print(f"sync_shared: source missing: {src}")
             return 2
         want = rendered(src)
         sha = hashlib.sha256(want.encode()).hexdigest()
@@ -141,7 +154,7 @@ def main() -> int:
                 print(f"  written  {rel}")
 
     if args.check and drifted:
-        print("\nsync_motion: copies are out of date — run "
+        print("\nsync_shared: copies are out of date — run "
               "`python3 scripts/sync_shared.py`")
         return 1
     return 0

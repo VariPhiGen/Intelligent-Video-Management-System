@@ -18,7 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.services import dataset_build, ptz_dataset as pd  # noqa: E402
+from backend.services.ptz import ptz_dataset as pd  # noqa: E402
+from backend.services.datasets import dataset_build  # noqa: E402
 
 T0 = datetime(2026, 10, 28, 10, 0, tzinfo=timezone.utc)
 GATE, YARD = "11111111-0000-0000-0000-000000000001", "11111111-0000-0000-0000-000000000002"

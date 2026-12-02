@@ -528,7 +528,7 @@ class FaceConfig:
     law as well as the wrong use of disk.
     """
     enabled: bool = True
-    #: WHICH EMBEDDER, by name, from index/faces.py's registry. A name rather
+    #: WHICH EMBEDDER, by name, from index/face_search.py's registry. A name rather
     #: than a path because the width, the alignment and the preprocessing travel
     #: together with the model — pointing `recogniser_weights` at a different
     #: model's file would load geometry from one and weights from another.
@@ -757,7 +757,7 @@ class AppConfig:
                 "SEARCH_PLATE_SQUARE_LETTERBOX"].lower() not in ("0", "false", "no")
         # Face search. The weights are the only thing a deployment usually
         # varies (a mounted models volume), and the threshold is the one number
-        # that changes what the feature means — see index/faces.py.
+        # that changes what the feature means — see index/face_search.py.
         faces.detector_weights = os.environ.get("SEARCH_FACE_DETECTOR_WEIGHTS",
                                                 faces.detector_weights)
         faces.recogniser_weights = os.environ.get("SEARCH_FACE_WEIGHTS",

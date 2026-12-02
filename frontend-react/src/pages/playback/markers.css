@@ -1,0 +1,33 @@
+.pb-marker-panel { margin: 8px var(--s4); padding: 12px; border: 1px solid var(--border2); border-radius: var(--r-md); background: var(--surface2); }
+.pb-marker-heading, .pb-marker-filters, .pb-marker-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.pb-marker-heading { margin-bottom: 10px; }
+.pb-marker-heading strong { font-size: 12px; }
+.pb-marker-filters { margin-bottom: 8px; }
+.pb-activity-filter { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border2); background: var(--surface); font-size: 12px; cursor: pointer; }
+.pb-activity-filter[data-active="false"] { color: var(--muted); background: transparent; }
+.pb-activity-filter input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.pb-selected-marker { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 10px; padding: 12px; border: 1px solid var(--accent); border-radius: var(--r-md); background: var(--surface); }
+.pb-selected-marker strong { font-size: 13px; }
+.pb-selected-marker .hint { margin-top: 5px; }
+.pb-activity-list { margin-top: 8px; font-size: 12px; }
+.pb-activity-list summary { cursor: pointer; padding: 6px 0; }
+.pb-activity-items { max-height: 220px; overflow: auto; display: grid; gap: 4px; margin-top: 6px; }
+.pb-activity-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; text-align: left; padding: 8px 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border2); border-radius: 6px; cursor: pointer; }
+.pb-activity-item time { font-variant-numeric: tabular-nums; color: var(--muted); margin-left: auto; }
+.pb-activity-item[aria-pressed="true"] { border-color: var(--accent); }
+.pb-track-labels { display: flex; flex-direction: column; font-size: 11px; color: var(--muted); }
+.pb-track-labels span { display: flex; align-items: center; padding-right: 8px; }
+.pb-activity-item:focus-visible, .pb-activity-filter:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pb-marker-cluster, .pb-bookmark-pin { position: absolute; z-index: 3; transform: translate(-50%, -50%); min-width: 28px; min-height: 24px; border: 1px solid var(--accent); border-radius: 12px; color: var(--onAccent); background: var(--accent); font-size: 11px; font-weight: 700; cursor: pointer; }
+.pb-bookmark-pin { top: 17px; min-width: 24px; color: var(--text); background: var(--surface); }
+.pb-grouped-events, .pb-bookmarks { margin: 8px var(--s4); padding: 12px; border: 1px solid var(--border2); border-radius: var(--r-md); background: var(--surface2); font-size: 12px; }
+.pb-bookmark-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 10px; background: var(--surface); border: 1px solid var(--border2); border-radius: 6px; }
+.pb-bookmark-row > div:first-child { min-width: 0; flex: 1 1 200px; overflow-wrap: anywhere; }
+.pb-bookmark-note { white-space: pre-wrap; margin: 6px 0 0; }
+.pb-preview-tip { width: 240px; max-width: calc(100% - 32px); white-space: normal; }
+.pb-preview-tip img { width: 100%; max-height: 140px; object-fit: contain; background: #080c12; display: block; margin-bottom: 6px; border-radius: 4px; }
+.pb-preview-placeholder { height: 90px; display: grid; place-items: center; background: var(--surface2); margin-bottom: 6px; }
+.pb-shortcuts { margin: 8px var(--s4) 12px; font-size: 11px; color: var(--muted); }
+.pb-shortcuts summary { cursor: pointer; }
+.pb-shortcuts p { line-height: 2; margin: 6px 0; }
+.pb-shortcuts kbd { border: 1px solid var(--border2); border-radius: 3px; padding: 1px 4px; color: var(--text); background: var(--surface2); }

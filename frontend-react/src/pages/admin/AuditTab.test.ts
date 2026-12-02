@@ -76,3 +76,37 @@ describe('retention.changed', () => {
       .toBe('Retention changed · reset to default');
   });
 });
+
+/**
+ * ONVIF maintenance on a real device. Credential entry reads as a config
+ * change with its section; a reboot and a clock sync have rows of their own
+ * (pinned server-side in services/camera-mgmt/tests/test_onvif_audit.py).
+ */
+describe('ONVIF maintenance', () => {
+  function onvif(action: string, detail: Record<string, any> | null = null): AuditEntry {
+    return { action, target: 'cam34-n17v', detail } as AuditEntry;
+  }
+
+  it('names credential entry as an ONVIF credentials change', () => {
+    expect(formatAction(onvif('camera.config_changed', {
+      section: 'onvif_credentials', changed: ['credentials'],
+    }))).toBe('Camera config changed · onvif_credentials · cam34-n17v');
+  });
+
+  it('says a reboot was requested, not that it happened', () => {
+    expect(formatAction(onvif('camera.reboot_requested')))
+      .toBe('Camera reboot requested · cam34-n17v');
+  });
+
+  it('states which way the clock was off', () => {
+    expect(formatAction(onvif('camera.time_synced', { skew_before_seconds: -42.5 })))
+      .toBe('Camera clock synced · was 42.5 s behind · cam34-n17v');
+    expect(formatAction(onvif('camera.time_synced', { skew_before_seconds: 3 })))
+      .toBe('Camera clock synced · was 3.0 s ahead · cam34-n17v');
+  });
+
+  it('reads a sync whose camera did not report its old time', () => {
+    expect(formatAction(onvif('camera.time_synced', { skew_before_seconds: null })))
+      .toBe('Camera clock synced · cam34-n17v');
+  });
+});

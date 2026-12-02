@@ -17,7 +17,7 @@ import { StorageTab } from './StorageTab';
 import { ActivityTypesTab } from './ActivityTypesTab';
 import { LabelClassesTab } from './LabelClassesTab';
 import { EventIntegrationsTab } from './EventIntegrationsTab';
-import { QaSinkTab } from './QaSinkTab';
+import { QualityReviewTab } from './QualityReviewTab';
 import { QueryInterpretationTab } from './QueryInterpretationTab';
 import { AuditTab } from './AuditTab';
 import { DeepStreamTab } from './DeepStreamTab';
@@ -32,6 +32,7 @@ const CORE_TABS: [TabKey, string][] = [
   ['storage', 'Storage'],
   ['types', 'Activity types'],
   ['label-classes', 'Label classes'],
+  ['quality', 'Quality review'],
   ['qa-sink', 'Annotation Publishing'],
   ['integrations', 'Event Integrations'],
   ['query-interpretation', 'Query interpretation'],
@@ -107,7 +108,16 @@ export function AdminPage() {
       {tab === 'storage' && <StorageTab />}
       {tab === 'types' && <ActivityTypesTab />}
       {tab === 'label-classes' && <LabelClassesTab />}
-      {tab === 'qa-sink' && <QaSinkTab />}
+      {tab === 'quality' && <QualityReviewTab />}
+      {/* Moved into Quality review → "When a reviewer decides" (D4); the tab
+          stays so old links and habits land somewhere that says where. */}
+      {tab === 'qa-sink' && (
+        <div className="panel"><div className="panel-body">
+          <p style={{ marginTop: 0 }}>Annotation Publishing is now part of <strong>Quality review → When a reviewer decides</strong>, as
+            “QA app — legacy label feed”, next to the other places an approval can go. Its settings are unchanged.</p>
+          <button type="button" className="btn-primary btn-sm" onClick={() => setTab('quality')}>Open Quality review</button>
+        </div></div>
+      )}
       {tab === 'integrations' && <EventIntegrationsTab />}
       {tab === 'query-interpretation' && <QueryInterpretationTab />}
       {tab === 'deepstream' && <DeepStreamTab />}

@@ -1002,7 +1002,7 @@ class AnalyticsEngine:
                     activity_detector = SwappableDetector(
                         self._build_detector(selector, weights))
             if want_faces:
-                from .faces import build as build_face_reader
+                from .face_embedding import build as build_face_reader
                 # Same policy: a missing face model costs the face domain, and
                 # every other domain on that camera keeps working.
                 faces = build_face_reader(cfg.faces, cfg.models.device)

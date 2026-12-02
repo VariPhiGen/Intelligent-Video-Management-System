@@ -31,6 +31,17 @@ const get = (k: string, fallback: string) => process.env[k] ?? FILE[k] ?? fallba
 
 export const API_PORT = get('API_PORT', '19091');
 export const KEYCLOAK_PORT = get('KEYCLOAK_PORT', '19085');
+export const HLS_PUBLIC_PORT = get('HLS_PUBLIC_PORT', '19988');
+
+export const COMPOSE_PROJECT = process.env.E2E_PROJECT ?? 'vms-e2e';
+
+/** The container compose creates for a service in THIS stack.
+ *
+ *  Never a literal name. The overlay drops the product's fixed `vms_*` names so
+ *  that an E2E stack can run beside a live VMS, or beside a second E2E stack,
+ *  and compose then names containers <project>-<service>-1. A hardcoded name
+ *  would point `docker exec` at whichever stack happened to own it. */
+export const container = (service: string) => `${COMPOSE_PROJECT}-${service}-1`;
 
 export const BASE_URL = process.env.E2E_BASE_URL ?? `http://localhost:${API_PORT}`;
 export const KEYCLOAK_URL = `http://localhost:${KEYCLOAK_PORT}`;
@@ -56,19 +67,21 @@ export const USERS = {
 export const ONVIF = {
   user: get('E2E_ONVIF_USER', 'admin'),
   password: get('E2E_ONVIF_PASS', 'admin123'),
-  /** Where the simulator lives on the compose bridge. Discovery finds this by
-   *  itself; a test that needs to name it uses the container name. */
-  container: 'vms-e2e-onvif-sim',
+  /** Where the simulator lives. `host` is its name ON the compose bridge (the
+   *  service name, which is the same in every stack). `container` is what
+   *  `docker exec` needs from the host. */
+  host: 'onvif-sim',
+  container: container('onvif-sim'),
   vendor: 'VariPhi E2E',
   model: 'SimCam-1000',
 } as const;
 
+/** `host` goes into RTSP URLs the product dials from inside the stack.
+ *  `container` is for `docker stop/start/exec` from the host. */
 export const CAMERAS = {
-  one: { container: 'vms-e2e-rtsp-cam-1', path: 'e2e-cam-1', profile: '16x9' },
-  two: { container: 'vms-e2e-rtsp-cam-2', path: 'e2e-cam-2', profile: '4x3' },
+  one: { host: 'rtsp-cam-1', container: container('rtsp-cam-1'), path: 'e2e-cam-1', profile: '16x9' },
+  two: { host: 'rtsp-cam-2', container: container('rtsp-cam-2'), path: 'e2e-cam-2', profile: '4x3' },
 } as const;
-
-export const COMPOSE_PROJECT = process.env.E2E_PROJECT ?? 'vms-e2e';
 
 /** The Keycloak BOOTSTRAP admin (master realm), not a product user.
  *  Used only to interrogate Keycloak itself — never to act as a VMS user. */

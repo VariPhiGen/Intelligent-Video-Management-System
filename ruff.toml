@@ -1,0 +1,21 @@
+# Python lint, as a merge gate: `scripts/verify.sh lint`, and the `lint` job in
+# .github/workflows/tests.yml.
+#
+# CORRECTNESS RULES ONLY, on purpose. These four groups are the ones that are
+# never a matter of taste: a file that does not parse (E9), a comparison or
+# assertion that cannot mean what it says (F63), a statement outside the block
+# it needs (F7) and a name that does not exist (F82). When this file was added
+# (2026-11-15) the tree had one finding under them — a type annotation naming a
+# class its module never imported — and nothing else.
+#
+# The rest of pyflakes (F) is NOT selected yet: it reported 112 findings that
+# day, 80 of them unused imports. Fixing those means touching lines across
+# every service, which is its own change. Widen `select` in the commit that
+# cleans them up, not before; a gate that is red on day one gets switched off.
+#
+# No formatter, for the reason CONTRIBUTING.md gives: don't reformat lines you
+# didn't change.
+target-version = "py311"   # the lowest Dockerfile base (camera-mgmt)
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

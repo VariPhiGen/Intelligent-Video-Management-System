@@ -85,7 +85,7 @@ def _session(fn):
 
 
 def _adopt():
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
 
     async def go(s):
         return await annotation_store.adopt_orphans(s)
@@ -118,14 +118,14 @@ def migrated():
             await conn.close()
     if _run(_count()):
         pytest.skip("ANNOTATIONS_TEST_DB is not empty; refusing to migrate it")
-    command.upgrade(_cfg(), "048")
+    command.upgrade(_cfg(), "head")
     yield
 
 
 @pytest.fixture
 def nvr_holds(migrated, monkeypatch):
     """Stand in for the NVR's sidecar listing."""
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
 
     sidecars: list = []
 
@@ -182,7 +182,7 @@ def test_an_already_indexed_file_is_left_alone(migrated, nvr_holds):
 def test_history_without_a_class_lands_on_an_inert_holder(migrated, nvr_holds):
     """Annotations drawn before the taxonomy existed have no class. Discarding
     them loses frames nobody agreed to lose; guessing a class is worse."""
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
     nvr_holds.append(_sidecar(drop_class=True))
     assert _adopt() == 1
     rows = _run(_query("SELECT class_key FROM annotations"))
@@ -201,7 +201,7 @@ def test_the_holder_is_created_once_not_per_file(migrated, nvr_holds):
 
 def test_a_class_that_no_longer_exists_parks_rather_than_loses_the_frame(
         migrated, nvr_holds):
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
     nvr_holds.append(_sidecar(class_key="deleted_somehow"))
     assert _adopt() == 1
     rows = _run(_query("SELECT class_key FROM annotations"))
@@ -212,7 +212,7 @@ def test_an_unreachable_nvr_adopts_nothing_and_does_not_raise(
         migrated, monkeypatch):
     """None and [] mean different things: 'could not look' must not be read as
     'nothing to adopt'."""
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
 
     async def _down(camera=None, since=None):
         return None

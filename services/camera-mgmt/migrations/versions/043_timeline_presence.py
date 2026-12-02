@@ -11,7 +11,7 @@ producer cuts at two), so a parked car is a run of rows, not one row that stays
 open for a day. The playback timeline merges them back into bars at read time.
 
 WHY NOT `analytics_events`. That table holds what an operator's CONFIGURED
-activity decided happened, and services/ai_events.py refuses anything else on
+activity decided happened, and services/events/ai_events.py refuses anything else on
 purpose — raw detections there would turn the Events page into a detection
 log. Presence is not a decision; it is where the footage has something in it.
 

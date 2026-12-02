@@ -15,6 +15,10 @@ export interface AnalyticsTarget {
   save(cfg: AnalyticsConfig): Promise<void>;
   /** The picture the editor draws over. */
   snapshotPath: string;
+  /** Replace that picture with a new one before the editor reloads it. Only a preset has one: its picture is a STORED
+   *  reference, so re-reading it shows the same image forever ("Refresh frame" that does nothing). The camera's own
+   *  snapshot is live already and needs nothing here. Rejects with the backend's reason (e.g. not at the preset). */
+  retakePicture?: () => Promise<void>;
   preset?: PtzPreset;
 }
 
@@ -36,6 +40,7 @@ export function presetTarget(camera: Camera, preset: PtzPreset, night = false): 
     load: async () => (await apiFetch<{ analytics_config: AnalyticsConfig }>(`${base}/analytics`)).analytics_config || EMPTY,
     save: async cfg => { await apiFetch(`${base}/analytics`, { method: 'PUT', body: JSON.stringify(cfg) }); },
     snapshotPath: `${base}/reference${night ? '?night=1' : ''}`,
+    retakePicture: async () => { await apiFetch(`${base}/reference`, { method: 'POST' }); },
   };
 }
 

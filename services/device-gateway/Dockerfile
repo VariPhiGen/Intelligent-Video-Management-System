@@ -6,9 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY devgw/ devgw/
-COPY gateway.py .
+COPY main.py .
 RUN python -c "import devgw.server, audioop; print('image check: ok')"
 
 RUN useradd --system --uid 10001 --no-create-home app
 USER app
-CMD ["python", "gateway.py"]
+ENTRYPOINT ["python", "main.py"]

@@ -27,7 +27,6 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import Text, func, or_, select
 
 from ..db import get_db
 from ..models import AuditLog
@@ -37,28 +36,6 @@ from ..services import audit as audit_svc
 router = APIRouter(prefix="/audit", tags=["audit"])
 
 _READ_ROLES = require_role("admin", "dpo")
-
-
-def _apply_filters(stmt, q, action, actor, since, until):
-    if q:
-        like = f"%{q}%"
-        stmt = stmt.where(
-            or_(
-                AuditLog.actor.ilike(like),
-                AuditLog.action.ilike(like),
-                AuditLog.target.ilike(like),
-                func.cast(AuditLog.detail, Text).ilike(like),
-            )
-        )
-    if action:
-        stmt = stmt.where(AuditLog.action == action)
-    if actor:
-        stmt = stmt.where(AuditLog.actor == actor)
-    if since:
-        stmt = stmt.where(AuditLog.ts >= since)
-    if until:
-        stmt = stmt.where(AuditLog.ts <= until)
-    return stmt
 
 
 def _serialize(row: AuditLog) -> dict:
@@ -89,15 +66,8 @@ async def list_audit(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
-    base = _apply_filters(select(AuditLog), q, action, actor, since, until)
-    total = (
-        await db.execute(select(func.count()).select_from(base.subquery()))
-    ).scalar_one()
-    rows = (
-        await db.execute(
-            base.order_by(AuditLog.id.desc()).limit(limit).offset(offset)
-        )
-    ).scalars().all()
+    total, rows = await audit_svc.search(db, q, action, actor, since, until,
+                                         limit=limit, offset=offset)
     return {
         "entries": [_serialize(r) for r in rows],
         "total": total,
@@ -125,8 +95,7 @@ async def export_audit(
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
 ) -> Response:
-    stmt = _apply_filters(select(AuditLog), q, action, actor, since, until)
-    rows = (await db.execute(stmt.order_by(AuditLog.id.asc()))).scalars().all()
+    rows = await audit_svc.export_rows(db, q, action, actor, since, until)
     stamp = rows[-1].ts.strftime("%Y%m%d") if rows else "empty"
 
     if format == "json":

@@ -45,7 +45,10 @@ if DB_URL:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-T0 = datetime(2026, 9, 23, 10, 0, tzinfo=timezone.utc)
+# A recent whole hour, NOT a calendar date: every read filters on
+# `expires_at > now()`, and a fixed date turned every stored segment into an
+# expired one once the retention window had passed.
+T0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
 
 
 def _alembic_url() -> str:

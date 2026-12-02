@@ -227,3 +227,56 @@ def test_the_public_auth_routes_are_exactly_the_ones_we_expect():
         f"unauthenticated auth routes are {public or '{}'}; expected only "
         f"/auth/config. A new public route here is reachable by anyone."
     )
+
+
+# ── ui_only must mean what it says ──────────────────────────────────────────
+#
+# The roles matrix badges a ui_only capability "UI-gated": enforced by the SPA,
+# not the API. Admins grant against that badge, so a capability the API DOES
+# enforce must not carry it. alerts_view did, while GET /api/alerts refused
+# anyone without it.
+
+_GATE_CALLS = frozenset({"require_capability", "require", "allowed"})
+
+
+def _capabilities_enforced_server_side() -> dict[str, set[str]]:
+    """{capability -> backend files} for every literal capability passed to a
+    policy gate (`require_capability("x")`, `policy.require(p, "x")`,
+    `policy.allowed(p, "x")`) anywhere in the backend, extensions included."""
+    from backend.services import policy
+
+    found: dict[str, set[str]] = {}
+    for path in BACKEND.rglob("*.py"):
+        if path.name == "policy.py" and path.parent.name == "services":
+            continue  # the definitions themselves
+        for call in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(call, ast.Call):
+                continue
+            fn = call.func
+            name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+            if name not in _GATE_CALLS:
+                continue
+            for arg in call.args:
+                if isinstance(arg, ast.Constant) and arg.value in policy.CAPABILITIES:
+                    found.setdefault(arg.value, set()).add(
+                        str(path.relative_to(BACKEND)))
+    return found
+
+
+def test_the_scan_sees_the_gates_it_is_meant_to_police():
+    # A scan that matched nothing would pass the test below vacuously.
+    enforced = _capabilities_enforced_server_side()
+    assert "routers/alerts.py" in enforced.get("alerts_view", set())
+    assert "camera_manage" in enforced
+
+
+def test_no_capability_the_api_enforces_is_marked_ui_only():
+    from backend.services import policy
+
+    enforced = _capabilities_enforced_server_side()
+    wrong = {cap: sorted(files) for cap, files in enforced.items()
+             if policy.CAPABILITIES[cap].get("ui_only")}
+    assert not wrong, (
+        f"marked ui_only but enforced by the API: {wrong}. The roles matrix "
+        f"tells admins these are UI-gated only; set ui_only to False."
+    )

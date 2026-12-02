@@ -51,21 +51,21 @@ export async function anonymous(): Promise<APIRequestContext> {
  * So a user token comes from a real browser login, and nowhere else. That is
  * slower and it is the right shape: the journeys are supposed to exercise the
  * flow, not route around it.
+ *
+ * HOW TO GET THAT TOKEN, if a test ever needs it outside the page. The SPA
+ * does not publish it on `window`, and a bare `fetch` from page.evaluate is
+ * NOT authenticated: the app adds the header per request through
+ * `authHeaders()` (frontend-react/src/lib/auth.tsx); it does not patch fetch.
+ * Read it from a request the app itself sends after login instead:
+ *
+ *   const req = await page.waitForRequest((r) =>
+ *     r.url().includes('/api/') && !!r.headers()['authorization']);
+ *   const token = req.headers()['authorization'].slice('Bearer '.length);
+ *
+ * A `tokenFromBrowser()` helper here used to read `window.__vmsKeycloakToken`,
+ * which nothing sets; no journey called it, so it was removed rather than
+ * left to fail for the first person who did.
  */
-export async function tokenFromBrowser(page: {
-  evaluate: (fn: () => any) => Promise<any>;
-}): Promise<string> {
-  const token = await page.evaluate(() =>
-    // keycloak-js keeps the live token on the adapter it created; the SPA holds
-    // exactly one, and this is the same value every fetch from the app carries.
-    (window as any).__vmsKeycloakToken ?? null);
-  if (token) return token as string;
-  throw new Error(
-    'No browser token available. Use page.evaluate(fetch) to call the API as ' +
-    'the signed-in user instead — the SPA attaches the bearer itself, so a ' +
-    'request made from the page is already authenticated as that principal.',
-  );
-}
 
 /**
  * An admin-realm token, the way the product's own keycloak_admin.py gets one.

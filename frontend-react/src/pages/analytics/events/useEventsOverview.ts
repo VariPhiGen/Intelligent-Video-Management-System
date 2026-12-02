@@ -25,6 +25,7 @@ export function useEventsOverview(pollMs = OVERVIEW_POLL_MS) {
   const [error, setError] = useState<OverviewError | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(() => new Set());
   const previous = useRef<AiEvent[] | null>(null);
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -60,7 +61,7 @@ export function useEventsOverview(pollMs = OVERVIEW_POLL_MS) {
 
     load();
     return () => { alive = false; if (timer) clearTimeout(timer); };
-  }, [pollMs]);
+  }, [pollMs, revision]);
 
-  return { data, error, fresh };
+  return { data, error, fresh, refresh: () => setRevision(n => n + 1) };
 }

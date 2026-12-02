@@ -2,7 +2,7 @@
  * aiEvents.ts — AI activity events: the API client and the playback hand-off.
  *
  * An event is what a camera's CONFIGURED activity decided happened, as reported
- * by the analytics pipeline and stored by the API (services/ai_events.py). The
+ * by the analytics pipeline and stored by the API (services/events/ai_events.py). The
  * browser never derives events itself — no detections are turned into events
  * here — it only reads them.
  */
@@ -144,6 +144,23 @@ export function fetchEvents(q: EventQuery): Promise<EventsPage> {
   return apiFetch<EventsPage>(`/analytics/events${eventsQueryString(q)}`);
 }
 
+export interface EventsSummary {
+  generated_at: string;
+  from: string;
+  to: string;
+  total: number;
+  camera_count: number;
+  activity_count: number;
+  latest_at: string | null;
+  bucket_seconds: number;
+  buckets: { start: string; end: string; count: number }[];
+  activities: { key: string; label: string; color: string; count: number }[];
+  cameras: { slug: string; name: string; count: number }[];
+}
+
+export const fetchEventsSummary = (query: EventQuery) => apiFetch<EventsSummary>(
+  `/analytics/events/summary${eventsQueryString({ camera: query.camera, activity: query.activity, from: query.from, to: query.to })}`);
+
 // ── Entry / Exit ─────────────────────────────────────────────────────────────
 
 /** The activity whose events are tripwire crossings. Each one is an Entry or an
@@ -164,7 +181,7 @@ export function crossingDirection(ev: Pick<AiEvent, 'activity' | 'attributes'>):
   return d === 'entry' || d === 'exit' ? d : null;
 }
 
-/** The graph's ranges — exactly the API's (services/camera-mgmt/backend/services/entry_exit.py). */
+/** The graph's ranges — exactly the API's (services/camera-mgmt/backend/services/events/entry_exit.py). */
 export const ENTRY_EXIT_RANGES: readonly { minutes: number; label: string }[] = [
   { minutes: 5, label: '5 min' }, { minutes: 15, label: '15 min' }, { minutes: 30, label: '30 min' },
   { minutes: 60, label: '1 h' }, { minutes: 120, label: '2 h' }, { minutes: 360, label: '6 h' },

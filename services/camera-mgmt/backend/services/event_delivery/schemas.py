@@ -7,8 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from .netguard import check_host, check_target
 
 EventType=Literal['ai.event.created','ai.event.closed','alert.raised','camera.offline','camera.online']
-Kind=Literal['webhook','telegram','slack','kafka','email','sftp']
-DEFAULT_RATES={'webhook':6000,'kafka':6000,'telegram':20,'slack':60,'email':30,'sftp':600}
+Kind=Literal['webhook','telegram','slack','kafka','email','sftp','labelstudio']
+DEFAULT_RATES={'webhook':6000,'kafka':6000,'telegram':20,'slack':60,'email':30,'sftp':600,'labelstudio':120}
 #: Kinds that can carry the event snapshot.
 MEDIA_KINDS=('telegram','slack','email','sftp')
 # No whitespace, commas or angle brackets: nothing that can split a header.
@@ -61,6 +61,22 @@ class SftpConfig(Strict):
             raise ValueError('Remote folder must not contain ".." or control characters')
         return self
 
+class LabelStudioConfig(Strict):
+    """A Label Studio that rejected Quality review items go to (P1).
+
+    The project is chosen per label: `projects` maps an activity key or a
+    class key to a project id, `default_project` catches the rest, and a label
+    with neither is not uploaded (the item says so)."""
+    url: str = Field(min_length=1,max_length=2048)
+    default_project: int | None = Field(default=None,ge=1)
+    projects: dict[str,int] = Field(default_factory=dict,max_length=500)
+    timeout_s: int = Field(default=20,ge=1,le=60)
+    @model_validator(mode='after')
+    def keys(self):
+        for k,v in self.projects.items():
+            if not k or len(k)>64 or v<1: raise ValueError('Each label needs a project id of 1 or more')
+        return self
+
 class DestinationIn(Strict):
     name: str = Field(min_length=1,max_length=120)
     kind: Kind
@@ -79,9 +95,9 @@ class DestinationIn(Strict):
         if self.rate_per_min is None:
             self.rate_per_min=DEFAULT_RATES[self.kind]
         cls={'webhook':WebhookConfig,'telegram':TelegramConfig,'slack':SlackConfig,'kafka':KafkaConfig,
-             'email':EmailConfig,'sftp':SftpConfig}[self.kind]
+             'email':EmailConfig,'sftp':SftpConfig,'labelstudio':LabelStudioConfig}[self.kind]
         self.config=cls.model_validate(self.config).model_dump()
-        if self.kind=='webhook':
+        if self.kind in ('webhook','labelstudio'):
             check_target(self.config['url'],allow_insecure=self.allow_insecure)
         if self.kind=='kafka':
             for broker in self.config['bootstrap'].split(','):

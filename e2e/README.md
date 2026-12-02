@@ -61,6 +61,7 @@ The boundary is not "hard to mock", it is "would make a green run mean less".
 | mediamtx, nvr, frames, motion, smartsearch | **real** | The relay and recording paths are where the sub-track bugs lived. |
 | RTSP cameras | **synthetic** | `fixtures/rtsp-cam` — an RTSP **server** with a burned-in timecode. |
 | ONVIF device + WS-Discovery | **synthetic** | `fixtures/onvif-sim` — real SOAP, verified against the product's own `onvif-zeep`. |
+| A webhook receiver | **synthetic** | `fixtures/webhook-sink` — keeps what Quality review approvals send (J11), readable via `docker exec`. |
 | DeepStream / GPU, Caddy, egress | **absent** | Out of scope; a test needing egress is testing the wrong thing. |
 
 `COMPOSE_PROFILES=search,frames` yields exactly those nine services —
@@ -96,9 +97,55 @@ inside a network that reaches nothing else.
 
 ### Isolation
 
-`--project-name vms-e2e` gives this stack its own containers, network and
-volumes. A developer's own stack (default project name) is untouched, and
-`down.sh -v` cannot reach it. Ports live in the 19xxx block.
+The stack starts on any machine that can run Docker, including one already
+running a live VMS:
+
+- **Project-scoped everything.** `--project-name vms-e2e` (or `E2E_PROJECT`)
+  gives the stack its own containers, network and volumes. `down.sh -v` only
+  removes that project.
+- **No fixed container names.** The overlay resets the product's `vms_*`
+  names, so containers are `<project>-<service>-1`. Scripts and tests derive
+  names from the project (`ctr()` in `up.sh`, `container()` in
+  `support/env.ts`).
+- **Three host ports, all variables:** `API_PORT` (19091), `KEYCLOAK_PORT`
+  (19085) and `HLS_PUBLIC_PORT` (19988, live video). Postgres, Valkey and
+  MinIO are reached with `docker exec`, never through a host port. The api
+  reports `HLS_PUBLIC_PORT` to the SPA in `/api/auth/config`, so the browser
+  asks for exactly the port that is published.
+- **A network the relay trusts.** `deploy/mediamtx.yml` grants its control
+  API to `172.16.0.0/12` only. On a busy host Docker hands out `192.168.x` once
+  that pool is full, and MediaMTX then refuses the api. `up.sh` therefore pins
+  the network to a free /24 inside the range (`scripts/pick-subnet.sh`), and
+  fails clearly if none is left. `E2E_SUBNET` overrides the choice.
+- **Checked before starting.** `up.sh` refuses to start if one of the three
+  ports is taken, and names the variable to move. It never stops whatever
+  holds the port.
+
+A second stack on the same host:
+
+```bash
+API_PORT=29091 KEYCLOAK_PORT=29085 HLS_PUBLIC_PORT=29988 E2E_PROJECT=vms-e2e-b e2e/scripts/up.sh
+API_PORT=29091 KEYCLOAK_PORT=29085 HLS_PUBLIC_PORT=29988 E2E_PROJECT=vms-e2e-b npx playwright test
+E2E_PROJECT=vms-e2e-b e2e/scripts/down.sh -v
+```
+
+Use the same variables for every command against that stack. `up.sh` derives
+the matching `OIDC_ISSUER` itself.
+
+### Slow image builds
+
+Every product image installs packages with apt. On a host where
+`deb.debian.org` is slow, the first build can take hours. One host measured
+21 KB/s there, against 2.9 MB/s from `mirrors.edge.kernel.org`. Point the main
+Debian archive at another mirror for one run:
+
+```bash
+APT_MIRROR=http://mirrors.edge.kernel.org/debian scripts/verify.sh e2e
+```
+
+It is empty by default (`e2e.env`), so CI and production build exactly as
+before. Only the main archive moves. `debian-security` stays on
+`deb.debian.org`, because general mirrors do not carry it.
 
 ---
 
@@ -180,6 +227,7 @@ e2e/
   fixtures/rtsp-cam/        timecoded RTSP server (16:9 and 4:3)
     timecode.py             reads the timecode back by glyph matching (not OCR)
   fixtures/onvif-sim/       ONVIF SOAP + WS-Discovery responder
+  fixtures/webhook-sink/    keeps what a webhook destination is sent (J11)
   support/
     env.ts                  reads e2e.env — one source of truth for ports
     auth.ts                 real Keycloak login; no token shortcuts
@@ -204,6 +252,9 @@ e2e/
                                     broker and index told to stop
     j10-ai-opt-in.spec.ts      6 · a new camera runs no AI; switching it on
                                     reaches the broker and the index at once
+    j11-quality-review.spec.ts 4 · a label waits for review and is approved in
+                                    the browser; an AI event arrives once, with
+                                    its recorded frame, and is rejected
 ```
 
 ---
@@ -229,6 +280,10 @@ no pixels, such as whether deleting a camera also removed its sub track.
 Failures leave a trace, a video and a screenshot under `test-results/`; passing
 runs leave nothing.
 
+`scripts/verify.sh e2e [spec ...]` also collects stack logs and container status
+under `e2e/logs/verify-<timestamp>/`. These sit outside `test-results/` because
+Playwright clears its output directory before running journeys.
+
 ---
 
 ## Status
@@ -236,11 +291,24 @@ runs leave nothing.
 **J1–J9 green: 88 tests, ~36 minutes** on one appliance, `workers: 1`,
 `retries: 0`. J7–J9 alone take ~22 minutes — recording and indexing dominate.
 
-Because of that runtime the suite is **not** a pull-request gate.
-`.github/workflows/e2e.yml` runs it nightly (02:30 UTC) and on
-`workflow_dispatch`, with a global concurrency group so two runs never share
-the appliance. Run it locally before a release, or before merging anything that
-touches auth, the relay, recording, playback, search scope or camera deletion.
+Because of that runtime the WHOLE suite is not a pull-request gate.
+`.github/workflows/e2e.yml` runs all of it nightly (02:30 UTC) and on
+`workflow_dispatch`. A pull request into `production` runs only the journeys
+its diff reaches — `scripts/verify.sh e2e-plan` prints them, and the local
+quick mode shows the same list — on the self-hosted CI runner, and only for
+branches of this repository. Each PR has its own concurrency group, and two
+runs never share the appliance because each CI machine has exactly one runner,
+which takes one job at a time. If the planned journeys are cancelled or never
+start, the `finished` job fails, so the PR shows it. That runner may be a shared
+machine: what is isolated is the stack (the `vms-e2e` project), as everywhere in
+this file.
+
+To run chosen journeys on that runner for a pushed branch, without a PR:
+`scripts/e2e-remote.sh j11-quality-review` (needs `gh auth login`; it waits and
+saves the artifacts to `e2e/logs/remote-<run id>/`). Locally,
+`scripts/verify.sh e2e` runs them on this computer. Run the suite before a
+release, or before merging anything that touches auth, the relay, recording,
+playback, search scope or camera deletion.
 
 Not yet covered by any journey: dashboard, events, configuration, and admin /
 user permissions through the UI (role enforcement is covered at the HTTP layer

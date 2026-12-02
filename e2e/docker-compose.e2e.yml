@@ -36,7 +36,6 @@ services:
     build:
       context: ./e2e/fixtures/rtsp-cam
     image: vms-e2e-rtsp-cam
-    container_name: vms-e2e-rtsp-cam-1
     networks: [vms_internal]
     environment:
       CAM_NAME: e2e-cam-1
@@ -52,7 +51,6 @@ services:
     build:
       context: ./e2e/fixtures/rtsp-cam
     image: vms-e2e-rtsp-cam
-    container_name: vms-e2e-rtsp-cam-2
     networks: [vms_internal]
     environment:
       CAM_NAME: e2e-cam-2
@@ -70,7 +68,6 @@ services:
     build:
       context: ./e2e/fixtures/onvif-sim
     image: vms-e2e-onvif-sim
-    container_name: vms-e2e-onvif-sim
     networks: [vms_internal]
     environment:
       ONVIF_HTTP_PORT: "8080"
@@ -91,28 +88,58 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # ── A webhook receiver ───────────────────────────────────────────────────
+  # Where J11 sends a Quality review approval (Administration → Quality review
+  # → "When a reviewer decides"), so the journey can read what actually left
+  # the appliance. On the bridge only: the product refuses loopback targets,
+  # and nothing on the host needs to reach it (tests read it via docker exec).
+  webhook-sink:
+    build:
+      context: ./e2e/fixtures/webhook-sink
+    image: vms-e2e-webhook-sink
+    networks: [vms_internal]
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080').read()"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   # ── Product services: E2E-only adjustments ───────────────────────────────
   mediamtx:
-    # ONLY the HLS port, and it has to be exactly 8988.
+    # ONLY the HLS port, published on HLS_PUBLIC_PORT (19988 in e2e.env).
     #
-    # The browser does NOT reach live video through the api's /hls proxy on
-    # plain HTTP. lib/api.ts's `hlsSrc()` is:
+    # Over plain HTTP the browser reaches live video directly on MediaMTX's HLS
+    # server, not through the api's /hls proxy. hlsSrc() builds
+    # http://<host>:<hls_port>/<path>/index.m3u8, where hls_port is what
+    # /api/auth/config reports, and the api reads it from the same
+    # HLS_PUBLIC_PORT. So the published port, the port the api reports and the
+    # port the browser asks for all come from one variable.
     #
-    #     if (location.protocol === 'https:') return `/hls/${path}/index.m3u8`;
-    #     return `http://${location.hostname}:8988/${path}/index.m3u8`;
+    # It used to be fixed at 8988, because the frontend hardcoded that number.
+    # That meant the E2E stack had to own host port 8988, and it could not start
+    # on any machine already running a VMS. Dropping every published port
+    # instead (the first version of this file did that) left every tile with an
+    # empty <video> and net::ERR_CONNECTION_REFUSED.
     #
-    # so over http:// the SPA goes straight to <host>:8988 and the proxy is
-    # bypassed. Dropping every published port — which the first version of this
-    # file did, for isolation — left every tile with an empty <video> and a
-    # net::ERR_CONNECTION_REFUSED, and no amount of waiting fixes that.
-    #
-    # The number cannot be remapped: it is hardcoded in the frontend, so the
-    # E2E stack must own 8988 on the host while it runs. RTSP (8654) stays
-    # unpublished, which is where the collision risk actually was.
+    # The CONTAINER side stays 8988, because deploy/mediamtx.yml binds it there.
+    # RTSP (8654) and WebRTC (8889) stay unpublished, so the focus view's WHEP
+    # attempt fails and live view falls back to HLS, which is what J5 asserts.
+    container_name: !reset null
     ports: !override
-      - "8988:8988"
+      - "${HLS_PUBLIC_PORT:?e2e.env sets HLS_PUBLIC_PORT}:8988"
 
   api:
+    container_name: !reset null
+    # APT_MIRROR: optional Debian mirror for hosts where deb.debian.org is slow.
+    # Empty (the default) changes nothing. Set it in the shell for one run:
+    #   APT_MIRROR=http://mirrors.edge.kernel.org/debian scripts/verify.sh e2e
+    # Every apt-using image takes it; see the comment above ARG APT_MIRROR in
+    # any of their Dockerfiles.
+    build:
+      args:
+        APT_MIRROR: "${APT_MIRROR:-}"
     environment:
       # The scan sweeps the compose bridge and nothing else. Without this the
       # zero-config path derives the appliance's own subnet, which inside a
@@ -129,6 +156,105 @@ services:
       retries: 40
       start_period: 20s
 
+  # ── Isolation: no fixed names, no unneeded host ports ─────────────────────
+  # docker-compose.yml pins `container_name: vms_*` on every product service.
+  # A container name is global to the Docker host, so with those pins an E2E
+  # stack could not start anywhere a VMS was already running ("container name
+  # /vms_minio is already in use"). The project name could not prevent that.
+  # `!reset` drops the pin, so compose names each container
+  # <project>-<service>-1 (vms-e2e-api-1 by default). Scripts and tests derive
+  # names from E2E_PROJECT and never hardcode them. Inside the stack, services
+  # reach each other by SERVICE name, which is unaffected.
+  #
+  # Profile-gated services are listed too, so enabling a profile for a test can
+  # never bring a fixed name back. tests/test_e2e_isolation.py fails if a new
+  # product service with a container_name is missing from this list.
+  #
+  # Host ports: only what a browser on the host needs is published. That is the
+  # api (API_PORT), Keycloak (KEYCLOAK_PORT) and live HLS (HLS_PUBLIC_PORT, see
+  # mediamtx above), all set in e2e.env and all overridable. Tests reach
+  # Postgres, Valkey and MinIO through `docker exec`, never through a host port,
+  # so those publications are dropped. Otherwise 127.0.0.1:9000/9001 (MinIO,
+  # not remappable in the base file) would collide with any VMS on the host.
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+  searchdb:
+    container_name: !reset null
+    ports: !reset []
+  redis:
+    container_name: !reset null
+    ports: !reset []
+  minio:
+    container_name: !reset null
+    ports: !reset []
+    # IMAGE TAGS ARE GLOBAL TOO. The base file tags this build
+    # `minio-community:local`, the same tag a live VMS on this host runs. An E2E
+    # build would retag it, and the live stack would start the E2E build the
+    # next time it is recreated. A project-scoped tag cannot touch anything else.
+    image: "${E2E_PROJECT:-vms-e2e}-minio"
+    build:
+      args:
+        APT_MIRROR: "${APT_MIRROR:-}"
+  minio_init:
+    container_name: !reset null
+    # The base file runs this one-shot on `variphi-vms-api`, the api image
+    # built under the DEFAULT project name. That tag does not exist on a
+    # machine that has only built E2E (`up` then fails), and on one that has, it
+    # is some other checkout's api. Under E2E the api builds as
+    # <project>-api (compose's default for a build with no image:).
+    image: "${E2E_PROJECT:-vms-e2e}-api"
+  keycloak_db_init:
+    container_name: !reset null
+  keycloak:
+    container_name: !reset null
+  keycloak_client_sync:
+    container_name: !reset null
+  nvr:
+    container_name: !reset null
+    build:
+      args:
+        APT_MIRROR: "${APT_MIRROR:-}"
+  frames:
+    container_name: !reset null
+    build:
+      args:
+        APT_MIRROR: "${APT_MIRROR:-}"
+  analytics:
+    container_name: !reset null
+    build:
+      args:
+        APT_MIRROR: "${APT_MIRROR:-}"
+  mosquitto:
+    container_name: !reset null
+  mqtt-modbus:
+    container_name: !reset null
+  device-gateway:
+    container_name: !reset null
+  ha:
+    container_name: !reset null
+  motion:
+    container_name: !reset null
+    build:
+      args:
+        APT_MIRROR: "${APT_MIRROR:-}"
+  smartsearch:
+    container_name: !reset null
+    build:
+      args:
+        APT_MIRROR: "${APT_MIRROR:-}"
+  caddy:
+    container_name: !reset null
+
 networks:
   vms_internal:
     driver: bridge
+    # PINNED INSIDE 172.16.0.0/12, the range deploy/mediamtx.yml trusts with its
+    # control API. Left to Docker, a busy host hands out 192.168.x once its 172
+    # pool is exhausted, and MediaMTX then refuses the api. up.sh picks a free
+    # /24 (e2e/scripts/pick-subnet.sh) and exports E2E_SUBNET. The default here
+    # only matters to commands that never create the network (down, logs).
+    # tests/test_e2e_isolation.py keeps this inside the relay's grant.
+    ipam:
+      config:
+        - subnet: "${E2E_SUBNET:-172.31.255.0/24}"

@@ -8,7 +8,7 @@ motion_detection (default OFF) opts a camera into the motion service
 (services/motion), which analyses the camera's RELAY stream — no extra
 camera connection, no credentials. motion_sensitivity is a preset name
 (low / medium / high); NULL means the service default. Enforced by the
-registry→motion reconcile loop (services/motion_client.py), mirroring the
+registry→motion reconcile loop (services/analytics/motion_client.py), mirroring the
 NVR recording sync.
 """
 from __future__ import annotations

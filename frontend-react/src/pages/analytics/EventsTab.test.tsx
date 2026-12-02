@@ -13,12 +13,22 @@ import type { EventsOverview } from '@/lib/aiEvents';
 import { mockApi } from '@/test/api';
 import { aiEvent } from '@/test/aiEvents';
 
+vi.mock('./events/EventSummary', () => ({ EventSummary: () => null }));
+
 vi.mock('@/lib/auth', () => ({
   useAuth: () => ({ me: { kind: 'user', roles: ['operator'], permissions: { playback_search: true, ai_analytics: true } } }),
   authHeaders: async () => ({}),
 }));
 
 import { EventsTab } from './EventsTab';
+
+/** Pick a September-2026 day in the From / To calendar, then type a time. The clock is
+ *  pinned inside September so the calendar opens there and none of its days are in the future. */
+function pickDateTime(label: 'From' | 'To', day: number, time: string) {
+  fireEvent.click(screen.getByRole('button', { name: `${label} date` }));
+  fireEvent.click(screen.getByRole('button', { name: new Date(2026, 8, day).toLocaleDateString() }));
+  fireEvent.change(screen.getByLabelText(`${label} time`), { target: { value: time } });
+}
 
 const at = (min: number) => new Date(Date.UTC(2026, 8, 13, 14, min)).toISOString();
 const RZE = { key: 'restricted_zone_entry', label: 'Restricted zone entry', color: '#ffb020' };
@@ -48,9 +58,9 @@ function Probe() {
   return <div data-testid="playback">{loc.pathname + loc.search}</div>;
 }
 
-function renderPage() {
+function renderPage(path = '/analytics?tab=events') {
   return render(
-    <MemoryRouter initialEntries={['/analytics?tab=events']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/analytics" element={<EventsTab onOpenConfig={() => {}} />} />
         <Route path="/playback" element={<Probe />} />
@@ -60,13 +70,16 @@ function renderPage() {
 }
 
 describe('EventsTab', () => {
-  it('draws the live ticker and a card for every configured camera, quiet ones included', async () => {
-    mockApi({ [OVERVIEW_URL]: OVERVIEW });
+  it('starts with one chronological log and keeps camera summaries in their own view', async () => {
+    mockApi({ [OVERVIEW_URL]: OVERVIEW, 'GET /api/analytics/events?limit=50': { events: [newest, older], next_before: null } });
     renderPage();
 
-    const ticker = await screen.findByRole('list', { name: 'Latest AI events' });
-    const rows = within(ticker).getAllByRole('listitem');
-    expect(rows.map(r => r.getAttribute('data-event-id'))).toEqual(['ev-new', 'ev-old']);
+    const table = await screen.findByRole('table');
+    await waitFor(() => expect(table.querySelectorAll('[data-event-id]')).toHaveLength(2));
+    expect([...table.querySelectorAll('[data-event-id]')].map(r => r.getAttribute('data-event-id'))).toEqual(['ev-new', 'ev-old']);
+    expect(screen.queryByRole('list', { name: 'Latest AI events' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Gate AI events' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'By camera' }));
 
     const gate = screen.getByRole('region', { name: 'Gate AI events' });
     expect(within(gate).getByText('Restricted zone entry', { selector: '.aev-chip' })).toBeInTheDocument();
@@ -76,7 +89,7 @@ describe('EventsTab', () => {
     expect(within(yard).getByText('No events recorded')).toBeInTheDocument();
   });
 
-  it('ends with Entry / Exit analytics, for the cameras that have it configured', async () => {
+  it('shows Entry / Exit in its own view, for configured cameras', async () => {
     const EE = { key: 'entry_exit_WLE_logs', label: 'Entry / exit', color: '#4fd1c5' };
     const withDoor: EventsOverview = { ...OVERVIEW, cameras: [...OVERVIEW.cameras,
       { camera: { id: 'd', slug: 'door-e5f6', name: 'Door', enabled: true }, activities: [EE], events: [], last_event_at: null }] };
@@ -88,10 +101,10 @@ describe('EventsTab', () => {
       totals: { entry: 4, exit: 2 },
       buckets: [{ start: at(0), entry: 4, exit: 2 }],
     } });
-    const { container } = renderPage();
+    const { container } = renderPage('/analytics?tab=events&event_view=crossings');
 
     const section = await screen.findByRole('region', { name: /entry \/ exit analytics/i });
-    expect(container.querySelector('.fade')!.lastElementChild).toBe(section);
+    expect(container.querySelector('.aev-workspace')!.lastElementChild).toBe(section);
     await waitFor(() => expect(within(section).getByLabelText('Entry total')).toHaveTextContent('4'));
     expect(within(section).getByLabelText('Exit total')).toHaveTextContent('2');
     expect([...within(section).getByRole('combobox', { name: 'Camera' }).querySelectorAll('option')]
@@ -106,10 +119,10 @@ describe('EventsTab', () => {
     const clipKey = `GET /api/nvr/clip?camera=gate-a1b2&timestamp=${encodeURIComponent(newest.started_at)}` +
       '&before=10&after=30';
     try {
-      const api = mockApi({ [OVERVIEW_URL]: OVERVIEW, [clipKey]: { status: 200, body: 'mp4' } });
+      const api = mockApi({ [OVERVIEW_URL]: OVERVIEW, 'GET /api/analytics/events?limit=50': { events: [newest, older], next_before: null }, [clipKey]: { status: 200, body: 'mp4' } });
       const { container } = renderPage();
-      const ticker = await screen.findByRole('list', { name: 'Latest AI events' });
-      fireEvent.click(within(within(ticker).getAllByRole('listitem')[0]).getByRole('button', { name: /open playback/i }));
+      await waitFor(() => expect(container.querySelectorAll('tbody [data-event-id]')).toHaveLength(2));
+      fireEvent.click(within(container.querySelector('tbody [data-event-id]') as HTMLElement).getByRole('button', { name: /open playback/i }));
 
       const dialog = await screen.findByRole('dialog', { name: 'Event clip' });
       expect(dialog).toHaveTextContent('Gate · No-person area');
@@ -125,18 +138,24 @@ describe('EventsTab', () => {
   });
 
   it('opens a camera and filters its events by activity and date', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 8, 20, 12, 0));
+    const dayStart = new Date('2026-09-13T00:00').toISOString();
     const from = new Date('2026-09-13T10:00').toISOString();
     const to = new Date('2026-09-13T18:00').toISOString();
     const api = mockApi({
       [OVERVIEW_URL]: OVERVIEW,
       'GET /api/analytics/events?camera=gate-a1b2&limit=50': { events: [newest, older], next_before: null },
       'GET /api/analytics/events?camera=gate-a1b2&activity=no_person_area&limit=50': { events: [newest], next_before: null },
+      [`GET /api/analytics/events?camera=gate-a1b2&activity=no_person_area&from=${encodeURIComponent(dayStart)}&limit=50`]:
+        { events: [newest], next_before: null },
       [`GET /api/analytics/events?camera=gate-a1b2&activity=no_person_area&from=${encodeURIComponent(from)}&limit=50`]:
+        { events: [newest], next_before: null },
+      [`GET /api/analytics/events?camera=gate-a1b2&activity=no_person_area&from=${encodeURIComponent(from)}&to=${encodeURIComponent(new Date('2026-09-13T23:59').toISOString())}&limit=50`]:
         { events: [newest], next_before: null },
       [`GET /api/analytics/events?camera=gate-a1b2&activity=no_person_area&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=50`]:
         { events: [], next_before: null },
     });
-    const { container } = renderPage();
+    const { container } = renderPage('/analytics?tab=events&event_view=cameras');
 
     const gate = await screen.findByRole('region', { name: 'Gate AI events' });
     fireEvent.click(within(gate).getByRole('button', { name: /view all/i }));
@@ -149,32 +168,43 @@ describe('EventsTab', () => {
     fireEvent.change(activity, { target: { value: 'no_person_area' } });
     await waitFor(() => expect(container.querySelectorAll('tbody [data-event-id]')).toHaveLength(1));
 
-    fireEvent.change(container.querySelector('input[aria-label="From"]')!, { target: { value: '2026-09-13T10:00' } });
-    fireEvent.change(container.querySelector('input[aria-label="To"]')!, { target: { value: '2026-09-13T18:00' } });
+    pickDateTime('From', 13, '10:00');
+    pickDateTime('To', 13, '18:00');
     expect(await screen.findByText('No events recorded')).toBeInTheDocument();
     expect(screen.getByText('Nothing matches these filters.')).toBeInTheDocument();
     expect(api.calls.at(-1)).toContain(`to=${encodeURIComponent(to)}`);
+    vi.useRealTimers();
   });
 
   it('refuses a range that ends before it starts without asking the API', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 8, 20, 12, 0));
     const to = new Date('2026-09-13T08:00').toISOString();
+    const dayEnd = new Date('2026-09-13T23:59').toISOString();
+    const dayStart = new Date('2026-09-13T00:00').toISOString();
     const api = mockApi({
+      [`GET /api/analytics/events?camera=gate-a1b2&to=${encodeURIComponent(dayEnd)}&limit=50`]: { events: [], next_before: null },
+      [`GET /api/analytics/events?camera=gate-a1b2&from=${encodeURIComponent(dayStart)}&to=${encodeURIComponent(to)}&limit=50`]: { events: [], next_before: null },
       [OVERVIEW_URL]: OVERVIEW,
       'GET /api/analytics/events?camera=gate-a1b2&limit=50': { events: [], next_before: null },
       [`GET /api/analytics/events?camera=gate-a1b2&to=${encodeURIComponent(to)}&limit=50`]:
         { events: [], next_before: null },
     });
-    const { container } = renderPage();
+    const { container } = renderPage('/analytics?tab=events&event_view=cameras');
     fireEvent.click(within(await screen.findByRole('region', { name: 'Gate AI events' }))
       .getByRole('button', { name: /view all/i }));
     await screen.findByText('No events recorded');
     const before = api.calls.length;
 
-    fireEvent.change(container.querySelector('input[aria-label="To"]')!, { target: { value: '2026-09-13T08:00' } });
-    await waitFor(() => expect(api.calls.length).toBeGreaterThan(before));   // the To-only query is valid
+    pickDateTime('To', 13, '08:00');
+    await waitFor(() => expect(api.calls.at(-1)).toContain(`to=${encodeURIComponent(to)}`));   // the To-only query is valid
+    expect(api.calls.length).toBeGreaterThan(before);
+    fireEvent.click(screen.getByRole('button', { name: 'From date' }));
+    fireEvent.click(screen.getByRole('button', { name: new Date(2026, 8, 13).toLocaleDateString() }));
+    await waitFor(() => expect(api.calls.at(-1)).toContain('from='));          // 00:00 – 08:00 is still valid
     const settled = api.calls.length;
-    fireEvent.change(container.querySelector('input[aria-label="From"]')!, { target: { value: '2026-09-13T09:00' } });
+    fireEvent.change(screen.getByLabelText('From time'), { target: { value: '09:00' } });
     expect(await screen.findByRole('alert')).toHaveTextContent('"From" is after "To".');
     expect(api.calls.length).toBe(settled);
+    vi.useRealTimers();
   });
 });

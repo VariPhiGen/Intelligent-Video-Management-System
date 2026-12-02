@@ -167,7 +167,8 @@ class TestCadence:
         yield
 
     def _run(self, monkeypatch, cfg, *, frame=None, steering=None, busy=False, at_preset=(True, "at the preset")):
-        from backend.services import snapshot, ptz_control
+        from backend.services import snapshot
+        from backend.services.ptz import ptz_control
         stored, statuses = [], []
 
         async def fake_snapshot(slug, wait_s=None):
@@ -244,7 +245,8 @@ class TestCadence:
 
     def test_unchanged_frames_are_skipped_only_when_asked(self, monkeypatch):
         cfg = tl.TimelapseConfig(skip_unchanged=True)
-        from backend.services import snapshot, ptz_control
+        from backend.services import snapshot
+        from backend.services.ptz import ptz_control
         stored = []
 
         async def snap(slug, wait_s=None):
@@ -340,7 +342,8 @@ class TestPresetMatch:
         assert tl.find_preset(ps, "9") is None
 
     def test_ptz_check_reads_presets_once_per_ttl_and_a_missing_preset_skips(self, monkeypatch):
-        from backend.services import onvif_ptz, ptz_control
+        from backend.services.onvif import onvif_ptz
+        from backend.services.ptz import ptz_control
         calls = {"presets": 0}
 
         async def target(slug):
@@ -363,7 +366,7 @@ class TestPresetMatch:
         assert asyncio.run(tl._ptz_check("cam-x", "7", 0.02))[0] is False
 
     def test_an_onvif_failure_is_unknown(self, monkeypatch):
-        from backend.services import ptz_control
+        from backend.services.ptz import ptz_control
 
         async def boom(slug):
             raise RuntimeError("soap timeout")

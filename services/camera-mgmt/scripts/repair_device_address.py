@@ -162,7 +162,7 @@ async def run(dsn: str, user: str | None, password: str | None, ports: list[int]
               overrides: dict[str, str], relay: dict[str, tuple[str, str | None, str | None]],
               store_creds: bool, apply: bool, only: set[str], concurrency: int) -> int:
     from backend.crypto import encrypt
-    from backend.services import onvif_probe
+    from backend.services.onvif import onvif_probe
 
     conn = await asyncpg.connect(dsn)
     rows = await conn.fetch(

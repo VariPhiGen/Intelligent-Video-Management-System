@@ -26,6 +26,7 @@ from sqlalchemy import select, text
 
 import backend.redis_client as redis_client
 from backend import extensions
+from backend.api_docs import install_api_docs
 from backend.config import settings
 from backend.db import close_db, engine
 from backend.models import (
@@ -37,10 +38,15 @@ from backend.models import (
 from backend.routers.audit import router as audit_router
 from backend.routers.auth import router as auth_router
 from backend.routers.cameras import router as cameras_router
+from backend.routers.camera_analytics import router as camera_analytics_router
+from backend.routers.camera_bulk import router as camera_bulk_router
+from backend.routers.camera_onvif import router as camera_onvif_router
+from backend.routers.camera_uptime import router as camera_uptime_router
 from backend.routers.datasets import router as datasets_router
 from backend.routers.annotations import router as annotations_router
 from backend.routers.label_classes import router as label_classes_router
 from backend.routers.qa_sink import router as qa_sink_router
+from backend.routers.quality import router as quality_router
 from backend.routers.event_integrations import router as event_integrations_router
 from backend.routers.event_feed import router as event_feed_router
 from backend.services.event_delivery import sender as event_sender
@@ -58,6 +64,7 @@ from backend.routers.search_planner import router as search_planner_router
 from backend.routers.search_assistant import router as search_assistant_router
 from backend.routers.search_ingest import router as search_ingest_router
 from backend.routers.timeline import router as timeline_router
+from backend.routers.bookmarks import router as bookmarks_router
 from backend.routers.peripherals import router as peripherals_router
 from backend.routers.homeassistant import router as homeassistant_router
 from backend.routers.alerts import router as alerts_router
@@ -72,25 +79,25 @@ from backend.routers.deepstream_admin import router as deepstream_admin_router
 from backend.security import require_authenticated, require_role
 from backend.services.policy import require_capability
 from backend.services import background
-from backend.services import deepstream_client
+from backend.services.analytics import deepstream_client
 from backend.services import health as health_svc
-from backend.services import ai_events
-from backend.services import annotation_store
-from backend.services import qa_sink
-from backend.services import heatmaps as heatmaps_svc
+from backend.services.events import ai_events
+from backend.services.annotations import annotation_store
+from backend.services.quality import qa_sink
+from backend.services.heatmaps import heatmaps as heatmaps_svc
 from backend.services import timelapse as timelapse_svc
 from backend.services import stream_codec as stream_codec_svc
-from backend.services import ptz_track as ptz_track_svc
+from backend.services.ptz import ptz_track as ptz_track_svc
 from backend.services import timeline as timeline_svc
-from backend.services import rules_engine
+from backend.services.rules import rules_engine
 from backend.services import bridge
 from backend.services.bridge import pending as bridge_pending
-from backend.services import analytics_client
-from backend.services import frames_client
-from backend.services import motion_client
-from backend.services import smartsearch_sync
+from backend.services.analytics import analytics_client
+from backend.services.analytics import frames_client
+from backend.services.analytics import motion_client
+from backend.services.search import smartsearch_sync
 from backend.services import leader
-from backend.services import ptz_control
+from backend.services.ptz import ptz_control
 from backend.services import nvr_client
 from backend.services import relay
 
@@ -133,6 +140,7 @@ _alert_retention_task: asyncio.Task | None = None
 _annotation_adoption_task: asyncio.Task | None = None
 _annotation_retention_task: asyncio.Task | None = None
 _qa_sink_relay_task: asyncio.Task | None = None
+_quality_evidence_task: asyncio.Task | None = None
 _event_router_task: asyncio.Task | None = None
 _event_sender_task: asyncio.Task | None = None
 _bridge_state_task: asyncio.Task | None = None
@@ -401,6 +409,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         leader.run_as_leader("qa_sink_relay", qa_sink.relay_loop),
         name="qa_sink_relay")
     log.info("startup.qa_sink_relay_started")
+    # Keeps each queued AI event's frame once its recording exists, so the
+    # Quality page does not depend on footage that retention may groom first.
+    # Elected: two workers would both fetch the same frame from the NVR.
+    global _quality_evidence_task
+    from backend.services.quality import quality_review as _quality_review
+    _quality_evidence_task = asyncio.create_task(
+        leader.run_as_leader("quality_evidence", _quality_review.capture_loop),
+        name="quality_evidence")
 
     # 6e. The peripherals bridge. ONE worker subscribes: four would race on
     # peripherals.last_state, the one column the device wall renders, and the
@@ -526,7 +542,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                  _alert_retention_task,
                  _annotation_adoption_task,
                  _annotation_retention_task,
-                 _qa_sink_relay_task, _event_router_task, _event_sender_task,
+                 _qa_sink_relay_task, _quality_evidence_task, _event_router_task, _event_sender_task,
                  _bridge_state_task, _bridge_verify_task,
                  _bridge_pending_task, _bridge_hold_task, _bridge_publisher_task,
                  _bridge_ha_config_task, _bridge_ha_state_task,
@@ -562,13 +578,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 # ── App factory ───────────────────────────────────────────────────────────────
 
 app = FastAPI(
-    title="RTSP Relay Server",
-    description="Manage and relay RTSP camera streams over LAN/WAN",
+    title="VMS API",
+    description=("Video management: cameras, recordings, analytics and review. "
+                 "This reference reflects the installed core and optional extensions. "
+                 "Integration documentation currently covers camera listing, AI event "
+                 "queries and Quality decisions; other operations may have incomplete "
+                 "response or security metadata. Absence of a security annotation does "
+                 "not mean anonymous access. Try it out sends real requests."),
     version="1.0.0",
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
 )
+install_api_docs(app)
 
 # The SPA is served same-origin by this app, so no CORS is needed by default.
 # CORS_ORIGINS may list explicit cross-origin callers (comma-separated). Wildcard
@@ -590,6 +612,20 @@ app.include_router(auth_router, prefix="/api")
 # additionally require the 'admin' role (declared per-route in routers/cameras.py).
 app.include_router(
     cameras_router, prefix="/api", dependencies=[Depends(require_authenticated)]
+)
+# The rest of /api/cameras, split out of routers/cameras.py by concern. Same
+# prefix, same authentication; mutating routes gate per-route as there.
+app.include_router(
+    camera_uptime_router, prefix="/api", dependencies=[Depends(require_authenticated)]
+)
+app.include_router(
+    camera_analytics_router, prefix="/api", dependencies=[Depends(require_authenticated)]
+)
+app.include_router(
+    camera_onvif_router, prefix="/api", dependencies=[Depends(require_authenticated)]
+)
+app.include_router(
+    camera_bulk_router, prefix="/api", dependencies=[Depends(require_authenticated)]
 )
 # ONVIF PTZ. Same /api/cameras/{id}/... namespace as the cameras router but a
 # module of its own: PTZ is the only camera surface with live-control semantics
@@ -622,7 +658,7 @@ app.include_router(
 )
 # DeepStream's door into Smart Search (observations + producer heartbeat). Only
 # the internal service key gets through, and only while DeepStream is the AI
-# engine — see routers/search_ingest.py and services/detection_engine.py.
+# engine — see routers/search_ingest.py and services/analytics/detection_engine.py.
 app.include_router(
     search_ingest_router, prefix="/api/search", dependencies=[Depends(require_authenticated)]
 )
@@ -756,6 +792,7 @@ app.include_router(event_feed_router, prefix="/api", dependencies=[Depends(requi
 app.include_router(
     qa_sink_router, prefix="/api",
     dependencies=[Depends(require_authenticated)])
+app.include_router(quality_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 app.include_router(
     datasets_router, prefix="/api", dependencies=[Depends(require_authenticated)]
 )
@@ -764,6 +801,7 @@ app.include_router(
 # live preview without an extra hop. Must be registered before the "/" static
 # mount below so /hls/* is matched here, not treated as an SPA asset.
 app.include_router(hls_router, prefix="/hls")
+app.include_router(bookmarks_router, prefix="/api", dependencies=[Depends(require_authenticated)])
 
 # ── Optional extensions ───────────────────────────────────────────────────────
 # Feature packages that are not part of the open core mount themselves here, if
@@ -774,6 +812,19 @@ app.include_router(hls_router, prefix="/hls")
 # accident) and before the "/" static mount (so its API routes are matched
 # rather than served as SPA assets).
 app.state.extensions = extensions.load(app)
+
+
+# ── Build version ─────────────────────────────────────────────────────────────
+# The release this image was built from (`git describe --tags`, e.g.
+# v2026.11.26, or v2026.11.26-3-gabc1234 a few commits past it, "-dirty" with
+# uncommitted changes). `./vms` passes it as a build arg; an image built without
+# it reports null, which the UI shows as unknown rather than guessing. Signed-in
+# only: /health is open, and an exact version tells an outsider which fixes the
+# appliance lacks.
+
+@app.get("/api/version", tags=["system"], dependencies=[Depends(require_authenticated)])
+async def build_version() -> dict:
+    return {"version": os.environ.get("VMS_VERSION", "").strip() or None}
 
 
 # ── System health endpoint ────────────────────────────────────────────────────

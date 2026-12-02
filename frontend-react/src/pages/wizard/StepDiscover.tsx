@@ -10,7 +10,7 @@ import { useToast } from '@/components/Toast';
 import { CsvImport } from './CsvImport';
 import { parseGps } from '../map/mapHelpers';
 import {
-  LAWFUL_BASES, complianceReady, dscIsCamera, wzCompliance, wzMeta,
+  DSC_META, LAWFUL_BASES, complianceReady, dscIsCamera, wzCompliance, wzMeta,
   type AssignState, type Device, type Discovery, type Method,
 } from './useDiscovery';
 
@@ -34,6 +34,8 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
   const [manual, setManual] = useState('');
   const [manualName, setManualName] = useState('');
   const [manualBusy, setManualBusy] = useState(false);
+  const [search, setSearch] = useState('');
+  const isStream = /^rtsps?:\/\//i.test(manual.trim());
 
   const { scanState, scanJob } = disc;
   const cams = disc.devices.filter(dscIsCamera);
@@ -55,6 +57,7 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
   // Manual entry accepts either an rtsp:// URL (verified + added directly) or
   // a bare IP (targeted /32 discovery — credentials follow in step 2).
   async function addManual() {
+    if (manualBusy) return;
     const v = manual.trim();
     if (!v) { toast('Enter an IP address or an rtsp:// URL', 'err'); return; }
     setManualBusy(true);
@@ -96,17 +99,17 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
   }
 
   const methods: [Method, string, string][] = [
-    ['onvif', '⬡ ONVIF auto-discovery', 'Zero-config — cameras announce themselves, no IP range needed. Recommended.'],
-    ['manual', '⊕ Manual IP / RTSP', 'Add a single camera by IP address or RTSP URL.'],
-    ['csv', '⤓ CSV bulk import', 'Upload a spreadsheet with credentials.'],
-    ['range', '⇌ IP range scan', 'Sweep a specific subnet (CIDR) for cameras.'],
+    ['onvif', 'Find cameras on the network', 'Search the local network for cameras.'],
+    ['manual', 'Enter an IP or stream URL', 'Find one camera or add a stream directly.'],
+    ['csv', 'Import from CSV', 'Add cameras from a spreadsheet.'],
+    ['range', 'Scan an IP range', 'Search a specific subnet.'],
   ];
 
   const mField = (label: string, input: ReactNode) => (
-    <div>
-      <label style={{ fontSize: 11.5, color: 'var(--muted)' }}>{label}</label>
+    <label className="wz-field">
+      <span>{label}</span>
       {input}
-    </div>
+    </label>
   );
 
   return (
@@ -114,10 +117,10 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
       <div className="wz-h">How would you like to find cameras?</div>
       <div className="wz-methods">
         {methods.map(([m, title, sub]) => (
-          <div key={m} className={`wz-method${method === m ? ' active' : ''}`} onClick={() => setMethod(m)}>
+          <button type="button" key={m} className={`wz-method${method === m ? ' active' : ''}`} aria-pressed={method === m} onClick={() => setMethod(m)}>
             <b>{title}</b>
             <span>{sub}</span>
-          </div>
+          </button>
         ))}
       </div>
 
@@ -134,11 +137,11 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
           {scanState === 'idle' && (
             <div>
               <button className="btn-primary" style={{ padding: '11px 24px' }} onClick={startScan}>
-                {method === 'onvif' ? 'Start auto-discovery →' : 'Start scanning →'}
+                {method === 'onvif' ? 'Find cameras' : 'Scan IP range'}
               </button>
               <div className="d-hint" style={{ marginTop: 10 }}>
                 {method === 'onvif'
-                  ? 'Sends a WS-Discovery probe and also sweeps this appliance’s own subnet, so cameras are found whether or not they announce themselves — no IP range needed. Credentials are collected in the next step.'
+                  ? 'Searches the local network. You can enter credentials after the scan.'
                   : 'WS-Discovery plus a TCP sweep of the range. ONVIF credentials will be collected in the next step.'}
               </div>
             </div>
@@ -159,6 +162,7 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
             </div>
           )}
           {scanState === 'done' && (
+            <div>
             <div className="wz-okbox">
               <span style={{ fontSize: 18, color: 'var(--green)' }}>✓</span>
               <div>
@@ -167,13 +171,29 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
                   {already > 0 && ` · ${already} already added`}
                   {' · '}{errs} with credential errors
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3 }}>Click Continue to assign credentials</div>
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3 }}>Choose Set credentials to connect to discovered cameras</div>
               </div>
               <button className="btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={disc.scanAgain}>Scan again</button>
             </div>
+            {cams.length > 0 && <div className="wz-results">
+              <label className="wz-field"><span>Search results</span>
+                <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by address, make or model" />
+              </label>
+              <div className="wz-result-list">
+                {cams.filter(d => [d.ip, d.vendor, d.model, d.status].some(value => String(value || '').toLowerCase().includes(search.toLowerCase()))).map(d => (
+                  <div className="wz-result" key={d.id}>
+                    <span>{d.ip || 'Unknown address'}</span>
+                    <span>{[d.vendor, d.model].filter(Boolean).join(' ') || 'Unknown device'}</span>
+                    <span>{d.status === 'added' ? 'Already added' : d.status === 'verified' ? 'Ready' : d.status === 'auth_failed' ? 'Credentials needed' : DSC_META[d.status]?.[2] || d.status}</span>
+                  </div>
+                ))}
+              </div>
+            </div>}
+            {cams.length === 0 && <p className="wz-sub">No cameras found. Scan again or enter an IP address.</p>}
+            </div>
           )}
           {scanState === 'error' && (
-            <div style={{ color: 'var(--red)', fontSize: 13 }}>Scan error: {scanJob?.error || 'unknown'}</div>
+            <div role="alert" style={{ color: 'var(--red)', fontSize: 13 }}>Scan error: {scanJob?.error || 'unknown'} <button className="btn-ghost btn-sm" onClick={disc.scanAgain}>Try again</button></div>
           )}
         </div>
       )}
@@ -184,12 +204,17 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
           the same metadata carries into the Assign step. */}
       {method === 'manual' && (
         <div style={{ maxWidth: 720 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 12 }}>
+          <p className="wz-sub">Enter a camera IP to find it, or a stream URL to add it directly.</p>
+          <div className="wz-manual-grid">
             {mField('Camera IP or rtsp:// URL', (
               <input value={manual} onChange={e => setManual(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') addManual(); }}
                 placeholder="192.168.2.50  or  rtsp://192.168.2.50:554/stream1" style={{ marginTop: 6 }} autoFocus />
             ))}
+          </div>
+          {isStream && <>
+          <h3 className="wz-section-title">Camera details</h3>
+          <div className="wz-manual-grid">
             {mField('Camera name', (
               <input value={manualName} onChange={e => setManualName(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') addManual(); }}
@@ -203,6 +228,9 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
                 <datalist id="wz-zones-m">{zones.map(z => <option key={z} value={z} />)}</datalist>
               </>
             ))}
+          </div>
+          <h3 className="wz-section-title">Recording and privacy</h3>
+          <div className="wz-manual-grid">
             {mField('Lawful basis (DPDP) — required', (
               <select value={assign.lawful} onChange={e => setAssign(a => ({ ...a, lawful: e.target.value }))} style={{ marginTop: 6 }}>
                 <option value="">— select a lawful basis —</option>
@@ -213,6 +241,15 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
               <input value={assign.purpose} onChange={e => setAssign(a => ({ ...a, purpose: e.target.value }))}
                 placeholder="Why this camera records" style={{ marginTop: 6 }} />
             ))}
+            {mField('Recording (NVR) default', (
+              <select value={assign.recording}
+                onChange={e => setAssign(a => ({ ...a, recording: e.target.value as 'true' | 'false' }))} style={{ marginTop: 6 }}>
+                <option value="true">On — record continuously</option>
+                <option value="false">Off — live only</option>
+              </select>
+            ))}
+          </div>
+          <details className="wz-installation"><summary>Installation details (optional)</summary><div className="wz-manual-grid">
             {mField('Installation date', (
               <input type="date" value={assign.installed}
                 onChange={e => setAssign(a => ({ ...a, installed: e.target.value }))} style={{ marginTop: 6 }} />
@@ -228,22 +265,12 @@ export function StepDiscover({ method, setMethod, cidr, setCidr, disc, assign, s
                 )}
               </>
             ))}
-            {mField('Recording (NVR) default', (
-              <select value={assign.recording}
-                onChange={e => setAssign(a => ({ ...a, recording: e.target.value as 'true' | 'false' }))} style={{ marginTop: 6 }}>
-                <option value="true">On — record continuously</option>
-                <option value="false">Off — live only</option>
-              </select>
-            ))}
-          </div>
+          </div></details>
+          </>}
           <button className="btn-primary" disabled={manualBusy} onClick={addManual}>
-            {manualBusy ? 'Adding…' : 'Add camera →'}
+            {manualBusy ? 'Working…' : isStream ? 'Add camera' : 'Find camera'}
           </button>
-          <div className="d-hint" style={{ marginTop: 10 }}>
-            An <b>rtsp:// URL</b> is verified and added directly with the details above (credentials may be inline).
-            A bare <b>IP</b> runs a targeted ONVIF discovery instead — credentials are collected next, and this
-            metadata carries into the assign step. Ensure the camera is on the same network.
-          </div>
+
         </div>
       )}
 

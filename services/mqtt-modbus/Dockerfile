@@ -14,9 +14,10 @@ RUN pip install --no-cache-dir --retries 10 --timeout 120 -r requirements.txt
 # A build that cannot import its own dependencies is not a build.
 RUN python -c "import aiomqtt, serial; print('image dependency check: ok')"
 
-COPY translator.py .
+COPY translator/ translator/
+COPY main.py .
 # A serial device is root-owned on the host and mapped in with the same
 # permissions; `dialout` is the group that owns it on Debian/Ubuntu.
 RUN useradd --system --uid 10001 --no-create-home app && usermod -aG dialout app
 USER app
-CMD ["python", "translator.py"]
+ENTRYPOINT ["python", "main.py"]

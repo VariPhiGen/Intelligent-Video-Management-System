@@ -17,16 +17,15 @@ from datetime import datetime, timezone
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..crypto import encrypt
 from ..db import get_db
-from ..models import (QaPublishOutbox, QaSinkConfig, QaSinkConfigBody,
-                      QaSinkConfigResponse)
+from ..models import QaSinkConfig, QaSinkConfigBody, QaSinkConfigResponse
 from ..security import Principal, require_role
 from ..services import audit as audit_svc
-from ..services import qa_sink, s3_upload
+from backend.services.quality import qa_sink
+from backend.services import s3_upload
 
 log = structlog.get_logger(__name__)
 
@@ -58,7 +57,7 @@ async def put_qa_sink(body: QaSinkConfigBody, request: Request,
         except s3_upload.S3UploadError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    row = await db.get(QaSinkConfig, 1)
+    row = await qa_sink.get_config(db)
     created = row is None
     if row is None:
         row = QaSinkConfig(id=1)
@@ -162,16 +161,10 @@ async def outbox_status(
     rows whatever their state, and a stuck relay shows up in the counts.
     """
     counts = {state_name: 0 for state_name in ("pending", "sent", "failed")}
-    for name, total in (await db.execute(
-            select(QaPublishOutbox.state, func.count())
-            .group_by(QaPublishOutbox.state))).all():
+    for name, total in await qa_sink.outbox_counts(db):
         counts[name] = total
 
-    where = [QaPublishOutbox.state == state] if state else []
-    rows = (await db.execute(
-        select(QaPublishOutbox).where(*where)
-        .order_by(QaPublishOutbox.created_at.desc())
-        .limit(limit))).scalars().all()
+    rows = await qa_sink.outbox_recent(db, state=state, limit=limit)
 
     return {
         "counts": counts,
@@ -198,7 +191,7 @@ async def retry_entry(annotation_id: uuid.UUID, request: Request,
     allowance again. Keeping the old count would park it after one more
     failure and make the fix look ineffective.
     """
-    row = await db.get(QaPublishOutbox, annotation_id)
+    row = await qa_sink.outbox_entry(db, annotation_id)
     if row is None:
         raise HTTPException(404, "Nothing queued for that annotation")
     if row.state == "sent":

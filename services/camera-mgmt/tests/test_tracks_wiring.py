@@ -53,9 +53,9 @@ from backend.models import (  # noqa: E402
     validate_slug_format,
 )
 
-# models.py defines the suffix and both conversions; it is allowed to spell the
-# literal. Nothing else is — everything else imports SUB_TRACK_SUFFIX.
-SUFFIX_LITERAL_OWNER = "models.py"
+# models/validators.py defines the suffix and both conversions; it is allowed to
+# spell the literal. Nothing else is — everything else imports SUB_TRACK_SUFFIX.
+SUFFIX_LITERAL_OWNER = BACKEND / "models" / "validators.py"
 
 # The surfaces that build one path per TRACK. tracks.py exists for exactly
 # these two, per its docstring: "Only two surfaces in the product need to know
@@ -81,7 +81,7 @@ def test_the_sub_suffix_literal_lives_in_exactly_one_file():
     """
     offenders = []
     for path in _python_files():
-        if path.name == SUFFIX_LITERAL_OWNER:
+        if path == SUFFIX_LITERAL_OWNER:
             continue
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
@@ -91,7 +91,7 @@ def test_the_sub_suffix_literal_lives_in_exactly_one_file():
             if isinstance(node, ast.Constant) and node.value == SUB_TRACK_SUFFIX:
                 offenders.append(f"{path.relative_to(BACKEND)}:{node.lineno}")
     assert not offenders, (
-        f"the literal {SUB_TRACK_SUFFIX!r} appears outside models.py at "
+        f"the literal {SUB_TRACK_SUFFIX!r} appears outside models/validators.py at "
         f"{offenders}. Use SUB_TRACK_SUFFIX / sub_recording_name() / "
         f"owning_slug() so the track namespace has one definition."
     )
@@ -109,7 +109,7 @@ def test_no_module_builds_a_sub_name_with_an_f_string():
     """
     offenders = []
     for path in _python_files():
-        if path.name == SUFFIX_LITERAL_OWNER:
+        if path == SUFFIX_LITERAL_OWNER:
             continue
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
@@ -225,7 +225,7 @@ def test_the_reservation_survives_a_pattern_that_allows_the_suffix(monkeypatch):
     """
     import re
 
-    from backend import models
+    from backend.models import validators as models
 
     monkeypatch.setattr(models, "_SLUG_VALID", re.compile(r"^[a-z0-9_-]+$"))
     # Sanity: the widened pattern really does admit the name, so a pass below

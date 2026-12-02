@@ -1,9 +1,10 @@
 # Product screenshots
 
-Real screens captured from a running Variphi VMS deployment, using Chrome with a
-1600-pixel viewport, then sanitized for publication: every person in the footage
-is pixelated and the footage softened, burned-in camera text and wall signage
-are blurred, and site-specific camera names and the camera IP are replaced.
+Real screens captured from a running Variphi VMS deployment in the dark theme,
+using Chromium with a 1600-pixel viewport, then sanitized for publication:
+every person in the footage is pixelated and the footage softened, burned-in
+camera text and wall signage are blurred, and site-specific camera names and
+the camera IP are replaced.
 Analytics counts, charts and event markers are as captured. These images
 document one deployment; its camera inventory and readings are not product
 limits or benchmarks.
@@ -11,12 +12,12 @@ limits or benchmarks.
 | Image | View |
 | --- | --- |
 | `live-auditorium-2.png` | Live View → select the featured camera |
-| `playback-ai-markers.png` | Playback → the featured camera → 5 November 2026, about 13:55 IST → 6h timeline, markers enabled |
-| `people-distribution-auditorium-2.png` | AI Analytics → People Distribution → the featured camera → 6 November 2026 |
-| `heatmap-auditorium-2.png` | AI Analytics → Heatmap Overlay → the featured camera → Fullscreen |
+| `playback-ai-markers.png` | Playback → the featured camera → 15 November 2026, about 08:45 IST → 6 hours timeline, timeline activity on |
+| `people-distribution-auditorium-2.png` | AI Analytics → People Distribution → the featured camera → 15 November 2026 |
+| `heatmap-auditorium-2.png` | AI Analytics → Heatmap Overlay → the featured camera (today) → Fullscreen |
 | `smart-search-auditorium-2.png` | Smart Search → People → the featured camera → “person in a white shirt” |
 | `ai-detections.png` | AI Analytics → AI Detections → Today |
-| `ai-events.png` | AI Analytics → Events |
+| `ai-events.png` | AI Analytics → Events → Event log, default range (last 24 hours) |
 
 To refresh, sign in to a deployment with video and analytics history, open the
 views above, wait for footage and charts to load, and capture the browser

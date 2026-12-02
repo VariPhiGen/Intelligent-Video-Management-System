@@ -1,4 +1,11 @@
-"""entry_exit_WLE_logs — people crossing a gateway line, logged as Entry or Exit. IMPLEMENTED on CPU.
+"""entry_exit_wle_logs — people crossing a gateway line, logged as Entry or Exit. IMPLEMENTED on CPU.
+
+THE FILE IS THE KEY IN LOWER CASE, ON PURPOSE. The activity KEY stays
+`entry_exit_WLE_logs` because it is a stored name: it is in saved camera
+configs, the Activity Type catalog, stored events and the frontend
+(ENTRY_EXIT_ACTIVITY), and it is the name the DeepStream integration used.
+Changing the key is a data migration. Nothing in this repository records what
+"WLE" stood for; the key is kept as an opaque identifier, not a description.
 
 THE TRIPWIRE IS THE GATEWAY. Its two stored ends, A and B, are only the line's
 geometry; nobody walks from A to B. People cross the line, roughly

@@ -21,7 +21,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.services import ai_events, analytics_client, ptz_presets, ptz_track, ptz_views  # noqa: E402
+from backend.services.events import ai_events
+from backend.services.analytics import analytics_client
+from backend.services.ptz import ptz_presets, ptz_track, ptz_views  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -65,11 +67,11 @@ def test_a_camera_with_no_preset_rules_keeps_its_own_config():
 
 
 def test_between_presets_the_camera_stays_registered_with_nothing_to_run(monkeypatch):
-    monkeypatch.setattr("backend.services.detection_engine.deepstream_mode", lambda: False)
+    monkeypatch.setattr("backend.services.analytics.detection_engine.deepstream_mode", lambda: False)
     rows = [("ptz-a", True, False, [], dict(ptz_views.EMPTY)), ("fixed-b", True, False, [], dict(ptz_views.EMPTY))]
     desired, absent = analytics_client.desired_sets(rows, {"ptz-a"})
     assert desired["ptz-a"].analytics_config == ptz_views.EMPTY and "fixed-b" in absent
-    monkeypatch.setattr("backend.services.detection_engine.deepstream_mode", lambda: True)
+    monkeypatch.setattr("backend.services.analytics.detection_engine.deepstream_mode", lambda: True)
     _, absent = analytics_client.desired_sets(rows, {"ptz-a"})
     assert "ptz-a" in absent                                            # DeepStream is the engine: CPU stays out
 

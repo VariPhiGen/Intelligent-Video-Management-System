@@ -21,7 +21,6 @@ from urllib.parse import urlparse
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,10 +40,13 @@ from ..models import (
 )
 from ..services import audit as audit_svc
 from ..services import health as health_svc
-from ..services import nvr_client, ptz_control, relay, rtsp_verify, scan_manager, stream_codec, substream
+from backend.services import nvr_client, relay, stream_codec, substream
+from backend.services.ptz import ptz_control
+from backend.services.discovery import rtsp_verify, scan_manager
 from ..security import get_principal
 from ..urlutil import host_of, inject_credentials, split_credentials, to_rtsps
 from .cameras import _ensure_unique_slug
+from backend.services.discovery import discovery_store
 
 log = structlog.get_logger(__name__)
 router = APIRouter(tags=["discovery"])
@@ -91,8 +93,7 @@ def _out(c: Camera) -> DeviceOut:
 
 
 async def _get_or_404(device_id: uuid.UUID, db: AsyncSession) -> Camera:
-    row = await db.execute(select(Camera).where(Camera.id == device_id))
-    camera = row.scalar_one_or_none()
+    camera = await discovery_store.device(db, device_id)
     if camera is None:
         raise HTTPException(status_code=404, detail="Device not found")
     return camera
@@ -123,15 +124,8 @@ async def list_devices(
     if not started_at:
         return []
     since = datetime.fromisoformat(started_at)
-    stmt = (
-        select(Camera)
-        .where(Camera.ip.is_not(None), Camera.last_scanned_at >= since)
-        .order_by(Camera.ip)
-    )
-    if status:
-        stage = _REGISTERED if status == "added" else status
-        stmt = stmt.where(Camera.stage == stage)
-    rows = (await db.execute(stmt)).scalars().all()
+    stage = (_REGISTERED if status == "added" else status) if status else None
+    rows = await discovery_store.scanned_since(db, since, stage=stage)
     return [_out(c) for c in rows]
 
 
@@ -265,9 +259,7 @@ async def _duplicate_stream_message(rtsp_url: str, db: AsyncSession) -> str:
     The usual cause is a multi-channel NVR/DVR where the same channel number
     was typed twice, so name the camera that already owns the stream.
     """
-    owner = (await db.execute(
-        select(Camera.name).where(Camera.rtsp_url == rtsp_url)
-    )).scalar_one_or_none()
+    owner = await discovery_store.stream_owner_name(db, rtsp_url)
     who = f'as camera "{owner}"' if owner else "as another camera"
     return (
         f"This stream is already added {who}. Each stream can only be added "
@@ -376,7 +368,7 @@ async def add_manual(
     # Reuse an existing staging row for this host, else start a fresh one. A
     # registered camera on the same host is fine — multi-channel devices put
     # several cameras on one IP, so a new row is created alongside it.
-    rows = (await db.execute(select(Camera).where(Camera.ip == host))).scalars().all()
+    rows = await discovery_store.on_host(db, host)
     camera = next((c for c in rows if c.stage != _REGISTERED), None)
     if camera is None:
         camera = Camera(

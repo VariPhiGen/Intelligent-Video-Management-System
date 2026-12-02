@@ -10,6 +10,15 @@ depending on the registry's toolchain.
 Each file in migrations/ named NNN_*.sql runs once, in order, inside a
 transaction, and is recorded in schema_migrations. Re-running is a no-op.
 
+NUMBERING. A new migration takes the NEXT FREE number. 005 and 006 are each
+used twice (005_faces / 005_frame_path, 006_face_model_identity /
+006_frame_boxes): two branches each took the next number at the same time.
+They work — the runner sorts by full filename and records the full name, so
+each runs once, in alphabetical order — but "migration 005" names no single
+file, and their order comes from the alphabet, not from intent. They are NOT
+renamed: an applied migration is recorded by name, so a rename would run it
+again. tests/test_migration_numbers.py refuses any new duplicate.
+
     python3 migrations/migrate.py            # uses SEARCHDB_URL
     python3 migrations/migrate.py --status   # what is applied, what is pending
 """

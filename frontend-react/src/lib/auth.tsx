@@ -10,6 +10,7 @@
 import Keycloak from 'keycloak-js';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Logo } from '@/components/Logo';
+import { setHlsPort } from './liveConfig';
 
 export interface Me {
   kind: 'user' | 'service' | 'dev';
@@ -111,6 +112,8 @@ async function getJson(path: string, init?: RequestInit): Promise<any> {
 
 async function initAuth(): Promise<void> {
   const cfg = await getJson('/api/auth/config');
+  // Before the dev-mode return: live view needs the port in both modes.
+  setHlsPort(cfg.hls_port);
   if (cfg.mode === 'dev') return; // api trusts everyone in dev mode
 
   // Remember the route across the login redirect. The redirect URI is pinned

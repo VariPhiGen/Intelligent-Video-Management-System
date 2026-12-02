@@ -5,7 +5,7 @@
  * WHY SEEDING GOES DIRECT AND SEARCHING GOES THROUGH THE PRODUCT. The whole
  * point of J8 is the boundary between the two. The index is shared with the
  * analytics appliance and holds rows from cameras this VMS does not record;
- * `services/search_scope.py` is the only thing keeping those off an operator's
+ * `services/search/search_scope.py` is the only thing keeping those off an operator's
  * screen. To test that, the suite has to be able to put a foreign row INTO the
  * index — something no product endpoint offers, and rightly so.
  *

@@ -6,8 +6,8 @@ truth for the VMS: GET /activities publishes its definitions, camera-mgmt
 copies them into the Activity Type catalog, and AI Config only offers the ones
 whose status is "available". A definition "on hold" is known but never run.
 
-To add an activity: write its module (definition + `evaluate`), register the
-class below, add its tests. Nothing else in the pipeline changes.
+To add an activity: write its module (definition + `evaluate`), named after
+its key in lower case, register the class below, add its tests. Nothing else in the pipeline changes.
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from .base import (AVAILABLE, FULL_FRAME, HOLD, ZONE_OPTIONAL, ZONE_REQUIRED, ZO
                    Activity, ActivityDefinition, ActivityEvent, ActivitySpec, FrameContext,
                    Param, Schedule, TrackedObject, Zone, resolve_zones)
 from .car_detection import CarDetectionActivity
-from .Heatmap_overlay import HeatmapOverlayActivity
-from .entry_exit_WLE_logs import EntryExitWLELogsActivity
+from .heatmap_overlay import HeatmapOverlayActivity
+from .entry_exit_wle_logs import EntryExitWLELogsActivity
 from .idle_worker import IdleWorkerActivity
 from .no_person_area import NoPersonAreaActivity
 from .people_distribution import PeopleDistributionActivity

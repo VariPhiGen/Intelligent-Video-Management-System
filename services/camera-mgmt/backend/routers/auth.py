@@ -36,9 +36,14 @@ async def auth_config(request: Request) -> dict:
     derives <host>:KEYCLOAK_PORT itself — the LAN turnkey path. X-Forwarded-Host
     (set by the reverse proxy / cloudflared) is preferred over Host, which
     behind a proxy is often the loopback origin the app really answered on.
+
+    ``hls_port`` goes out in BOTH modes. It is not an auth setting, but this is
+    the one public document the SPA reads before anything else, and live view
+    needs it in dev mode as much as in OIDC mode. See ``hls_public_port`` in
+    config.py.
     """
     if settings.dev_auth:
-        return {"mode": "dev"}
+        return {"mode": "dev", "hls_port": settings.hls_public_port}
     fwd = request.headers.get("x-forwarded-host")
     host = (fwd.split(",")[0].strip() if fwd else None) or request.headers.get("host")
     return {
@@ -47,6 +52,7 @@ async def auth_config(request: Request) -> dict:
         "port": settings.keycloak_port,
         "realm": settings.oidc_realm,
         "client_id": settings.oidc_client_id,
+        "hls_port": settings.hls_public_port,
     }
 
 

@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from backend.routers import analytics_engine
-from backend.services import analytics_client
+from backend.services.analytics import analytics_client
 
 #: The shape the analytics service's /health returns (trimmed to what is read).
 HEALTH = {

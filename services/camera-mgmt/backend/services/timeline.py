@@ -5,7 +5,7 @@ came into view and when it left. This module stores that as bounded SEGMENTS
 (`timeline_presence`, migration 043) and serves them back to the playback
 timeline as merged bars: "someone was in view 10:02:13–10:02:47".
 
-WHAT IT IS NOT. An event. Events (services/ai_events.py) are what an operator's
+WHAT IT IS NOT. An event. Events (services/events/ai_events.py) are what an operator's
 configured activity DECIDED; presence is where the footage has something in it.
 The two are drawn side by side on the timeline and never mixed in storage.
 
@@ -52,7 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..models import Camera, TimelinePresence
 from . import retention_units
-from .detection_engine import presence_source_ok
+from backend.services.analytics.detection_engine import presence_source_ok
 
 log = structlog.get_logger(__name__)
 
@@ -158,7 +158,7 @@ def prepare(items: Iterable[PresenceIn], cameras_by_slug: Mapping[str, Any], *,
             reject(i, "kind_not_indexed", seg)
             continue
         # One engine per camera: CPU analytics or DeepStream, never both, so a
-        # person is never counted twice (services/detection_engine.py).
+        # person is never counted twice (services/analytics/detection_engine.py).
         if not presence_source_ok(camera, seg.kind, seg.source):
             reject(i, "wrong_source", seg)
             continue
@@ -338,7 +338,7 @@ async def adjacent(db: AsyncSession, camera_id: uuid.UUID, at: datetime, directi
     landed moves on instead of finding the same marker again. Backwards keeps
     a 3 s margin, like a media player's "previous" once a track has started.
     """
-    from .ai_events import PLAYBACK_PRE_ROLL_S
+    from backend.services.events.ai_events import PLAYBACK_PRE_ROLL_S
 
     fwd = direction == "next"
     margin = timedelta(seconds=1) if fwd else timedelta(seconds=-3)

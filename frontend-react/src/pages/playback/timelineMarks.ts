@@ -8,7 +8,7 @@
  *     resolution. Only for kinds the camera produces: person / vehicle with
  *     Smart Search indexing on, motion with motion detection on.
  *   * events — the stored AI activity events (`GET /api/analytics/events`,
- *     services/ai_events.py): what a camera's CONFIGURED activities decided.
+ *     services/events/ai_events.py): what a camera's CONFIGURED activities decided.
  *
  * Both become TimelineMarks, so one hit test, one legend and one next/previous
  * walk cover all of them; `row` says where a mark is drawn.
@@ -307,7 +307,7 @@ export function toMarkFromAdjacent(m: AdjacentMarker): TimelineMark {
   };
 }
 
-export type MarksStatus = 'off' | 'loading' | 'ready' | 'unavailable';
+export type MarksStatus = 'off' | 'loading' | 'ready' | 'unavailable' | 'error';
 
 /**
  * Events and presence for `camera` around the view, refetched when the view
@@ -373,14 +373,15 @@ export function useTimelineMarks(camera: string, view: { start: number; end: num
           return;
         }
         // Transient (API restarting): keep what is drawn; the next pan retries.
-        setStatus('ready');
+        setStatus('error');
       }
     }, 300);
     return () => { clearTimeout(timer); ctl.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [camera, view.start, view.end, enabled, tick, kinds.join(','), widthPx]);
 
-  return { marks: enabled ? marks : [], truncated, status };
+  const retry = () => { keyRef.current = ''; setTick(n => n + 1); };
+  return { marks: enabled ? marks : [], truncated, status, retry };
 }
 
 /**

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from conftest import StubRedis  # noqa: E402
 
-from backend.services import rules_engine  # noqa: E402
+from backend.services.rules import rules_engine  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -53,7 +53,7 @@ class Flaky(StubRedis):
 
 
 class FakeRule:
-    """The columns services/rules.py and the engine read. A real AlertRule row
+    """The columns services/rules/rules.py and the engine read. A real AlertRule row
     minus SQLAlchemy, so these tests need no database."""
 
     def __init__(self, **kw):

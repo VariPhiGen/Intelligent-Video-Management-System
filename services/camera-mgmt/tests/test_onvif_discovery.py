@@ -32,8 +32,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.services import netscan as ns  # noqa: E402
-from backend.services.onvif_probe import is_auth_error  # noqa: E402
+from backend.services.discovery import netscan as ns  # noqa: E402
+from backend.services.onvif.onvif_probe import is_auth_error  # noqa: E402
 
 
 # ── The three-way classification ───────────────────────────────────────────

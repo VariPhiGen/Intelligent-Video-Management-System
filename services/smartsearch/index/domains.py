@@ -98,7 +98,7 @@ DOMAINS: dict[str, Domain] = {
         # embedding_model is stored per row, which no other domain does. It is
         # what lets a model swap be a re-index instead of a silently mixed
         # index: queries scope to the active model, so half-migrated rows drop
-        # out of the answer rather than ranking inside it. See index/faces.py.
+        # out of the answer rather than ranking inside it. See index/face_search.py.
         extras=("face_width_px", "tracker_id", "embedding_model"),
         result_key="faces_deleted",
     ),

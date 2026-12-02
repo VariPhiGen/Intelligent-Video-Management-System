@@ -182,7 +182,7 @@ def hold_targets(rules, configs: dict, now: datetime, *, site_tz: str) -> list:
     """Every (rule, device) the occupancy loop is responsible for right now:
     enabled, ARMED, camera-scoped rules, inside their active hours, whose
     action holds `until` the zone is empty."""
-    from ..rules import within_active_hours
+    from backend.services.rules.rules import within_active_hours
 
     out = []
     for rule in rules:
@@ -235,7 +235,7 @@ def decide(targets: list, holds: list, readings: dict, *, now: datetime,
 async def read_presence(camera: str) -> Optional[dict]:
     """Live zone occupancy from analytics (GET /cameras/{slug}/presence).
     None on any failure or timeout, which every caller treats as empty."""
-    from .. import analytics_client
+    from backend.services.analytics import analytics_client
     if not analytics_client.is_configured():
         return None
     try:
@@ -321,7 +321,7 @@ async def occupancy_tick(db, state: _LoopState, *, now: datetime,
     import time
     from sqlalchemy import select
     from ...models import Camera, Peripheral
-    from .. import rules_engine
+    from backend.services.rules import rules_engine
 
     read = read or read_presence
     rules, unconfirmed = await rules_engine._load_rules(db)

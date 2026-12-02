@@ -1,0 +1,28 @@
+.aev-workspace-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.aev-workspace-head .lede { margin: 0; }
+.aev-view-switch { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--border2); border-radius: var(--r-md); background: var(--surface2); }
+.aev-workspace .aev-view-switch .btn-ghost[aria-pressed="true"] { background: var(--accent); color: var(--onAccent); border-color: var(--accent); }
+.aev-camera-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.aev-camera-toolbar label { display: grid; gap: 6px; font-size: 11px; color: var(--muted); }
+.aev-camera-toolbar input { width: min(320px, 80vw); }
+.aev-workspace .aev-log-actions { display: flex; flex: 1 1 340px; min-width: 0; max-width: 100%; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.aev-log-actions .hint { flex: 1 1 180px; min-width: 0; text-align: right; white-space: normal; }
+.aev-connection-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--border2); border-radius: var(--r-md); font-size: 12px; color: var(--muted); }
+.aev-workspace .aev-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); }
+.aev-workspace .aev-card-title { text-align: left; }
+.aev-config-details summary { font-size: 12px; cursor: pointer; color: var(--muted); }
+.aev-config-details .aev-chips { margin-top: 8px; }
+.aev-workspace .panel-head { flex-wrap: wrap; gap: 12px; }
+.aev-workspace .ss-field { min-width: 140px; flex: 1 1 150px; }
+/* From/To hold a date button and a time input side by side (~290px). Let them
+   shrink like the selects and they spill over the next field: at 1600px the
+   To time input covered the Quick range buttons. Keep them at their content
+   width so the row wraps instead; phones still fit (≤720px makes the inner
+   input fluid). */
+.aev-workspace .aev-filters .aev-dt-field { flex: 0 1 auto; min-width: max-content; }
+.aev-log-table { max-height: 62vh; overflow: auto; }
+.aev-log-table table { min-width: 740px; }
+.aev-log-table th { position: sticky; top: 0; z-index: 1; background: var(--surface2); }
+@media (max-width: 700px) { .aev-workspace .panel-actions { justify-content: flex-start; } .aev-view-switch { flex-wrap: wrap; } }
+
+.aev-quick-ranges { display: flex; flex-wrap: wrap; gap: 4px; }

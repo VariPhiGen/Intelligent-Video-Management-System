@@ -32,7 +32,7 @@ from ..db import get_db
 from ..models import DeepstreamSettings
 from ..security import Principal, require_role
 from ..services import audit as audit_svc
-from ..services import deepstream_client as ds
+from backend.services.analytics import deepstream_client as ds
 
 log = structlog.get_logger(__name__)
 
@@ -87,7 +87,7 @@ def _clean_url(raw: Optional[str]) -> Optional[str]:
 
 
 async def _settings_view(db: AsyncSession) -> dict[str, Any]:
-    row = await db.get(DeepstreamSettings, 1)
+    row = await ds.settings_row(db)
     effective = await ds.load_url(db)
     return {
         "api_url": row.api_url if row else None,
@@ -108,7 +108,7 @@ async def get_settings(db: AsyncSession = Depends(get_db),
 async def save_settings(body: UrlBody, request: Request, db: AsyncSession = Depends(get_db),
                         principal: Principal = Depends(_ADMIN)) -> dict[str, Any]:
     url = _clean_url(body.api_url)
-    row = await db.get(DeepstreamSettings, 1)
+    row = await ds.settings_row(db)
     if row is None:
         row = DeepstreamSettings(id=1)
         db.add(row)

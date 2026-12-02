@@ -4,21 +4,20 @@ import json
 import time
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
 from ..config import settings
 from ..db import get_db, AsyncSessionLocal
-from ..models import EventOutbox, EventIntegrationSettings
 from ..security import require_role
+from ..services.event_delivery import feed as feed_store
 from ..services.event_delivery.routing import TYPES
 
 router=APIRouter(tags=['event-feed'],dependencies=[Depends(require_role('admin','integration'))])
 
 async def page(db,after,types,cameras,limit):
-    cfg=await db.get(EventIntegrationSettings,1)
+    cfg=await feed_store.settings_row(db)
     if not settings.events_enabled or (cfg and not cfg.enabled) or not (settings.events_feed_enabled or (cfg and cfg.feed_enabled)):
         raise HTTPException(409,'Event feed is disabled')
     if after and cfg and after<cfg.purged_through:
-        oldest=(await db.execute(select(func.min(EventOutbox.feed_seq)))).scalar()
+        oldest=await feed_store.oldest_seq(db)
         raise HTTPException(410,dict(oldest=oldest,purged_through=cfg.purged_through))
     selected=set(types.split(',')) if types else set()
     if selected-set(TYPES): raise HTTPException(422,'Unknown event type')
@@ -27,7 +26,7 @@ async def page(db,after,types,cameras,limit):
     # Clients must save next even for an empty items array. The cursor is
     # feed_seq, stamped by the serialised router in commit order, so a reader
     # can never pass a row that commits later (migration 066).
-    rows=(await db.execute(select(EventOutbox).where(EventOutbox.feed_seq>after).order_by(EventOutbox.feed_seq).limit(limit))).scalars().all()
+    rows=await feed_store.window(db,after,limit)
     items=[{**r.envelope,'cursor':r.feed_seq} for r in rows if (not selected or r.type in selected) and (not cams or str(r.camera_id) in cams)]
     return dict(items=items,next=rows[-1].feed_seq if rows else after)
 

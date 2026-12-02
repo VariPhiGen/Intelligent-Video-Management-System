@@ -159,8 +159,12 @@ tokens are held in memory rather than `localStorage`. A separate confidential
 
 ## 6. The audit trail
 
-`audit_log` is append-only and hash-chained, so an edited or removed row breaks
-the chain rather than disappearing quietly. It records sign-ins and failed sign-ins, camera creation and configuration
+`audit_log` is append-only and hash-chained. Verification detects an edited row
+and a row removed from the middle of the log. It cannot detect the newest rows
+being deleted, or the chain being rewritten from some row onward, because the
+chain is not anchored outside the database. The guard against that is a database
+trigger that refuses UPDATE and DELETE on the table; off-box copies (the CERT-In
+export below) are what make later tampering provable. It records sign-ins and failed sign-ins, camera creation and configuration
 changes, Smart Search queries (with the query text and match counts), and every
 clip extraction and generated report. Report downloads are themselves audited.
 
@@ -178,11 +182,12 @@ Audit tab in Administration has a CERT-In export.
 These are real and currently unaddressed. They are listed so a deployment can
 decide about them rather than discover them.
 
-- **H.265 cameras do not render in live view.** The stream is relayed natively
-  and browsers cannot decode HEVC (`services/nvr/api/server.py` says so in its
-  own comment). Recording, playback (transcoded) and the whole AI pipeline are
-  unaffected; only the live tile is, and it currently reads "Signal lost",
-  which misdiagnoses it.
+- **H.265 live view depends on the browser.** The stream is relayed natively,
+  and many browsers cannot decode HEVC. The live tile then falls back to the
+  camera's sub stream; when every stream the camera offers is H.265, it says
+  "H.265 — not playable in this browser" rather than "Signal lost". Set the
+  camera's sub stream to H.264 to get a live picture. Recording, playback
+  (transcoded) and the AI pipeline are unaffected.
 - **Smart Search embeds on CPU even where a GPU is present**, because the torch
   variant is chosen at image-build time. Build with
   `--build-arg TORCH_VARIANT=cu121` on a GPU appliance.

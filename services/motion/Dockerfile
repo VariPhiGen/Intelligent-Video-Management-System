@@ -5,6 +5,20 @@ ENV CUDA_VISIBLE_DEVICES="" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# Optional Debian mirror, for hosts where deb.debian.org is unusably slow (one
+# E2E host measured 21 KB/s there and 2.9 MB/s on mirrors.edge.kernel.org).
+# Empty, the default, leaves the base image's sources untouched. When set, only
+# the main archive moves. debian-security stays on deb.debian.org, because
+# general mirrors do not carry it. Example:
+#   APT_MIRROR=http://mirrors.edge.kernel.org/debian
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+      sed -i -E "s#https?://deb\.debian\.org/debian([[:space:]]|\$)#${APT_MIRROR}\1#" \
+        /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+      sed -i -E "s#https?://deb\.debian\.org/debian([[:space:]]|\$)#${APT_MIRROR}\1#" \
+        /etc/apt/sources.list 2>/dev/null; \
+    fi; true
+
 # opencv-python-headless runtime deps (no libgl needed for headless).
 RUN apt-get update && \
     apt-get install -y --no-install-recommends libglib2.0-0 && \

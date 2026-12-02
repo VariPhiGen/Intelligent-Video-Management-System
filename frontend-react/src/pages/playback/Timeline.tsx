@@ -15,8 +15,10 @@
  * the gap under its footage bar — an overview of where to look, not a second
  * strip per camera. Clicking there seeks every tile, like anywhere on a lane.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { hitMark, type PresenceKind, type TimelineMark } from './timelineMarks';
+import { groupMarkers, groupView } from './markerGroups';
+import { useSnapshotPreview } from './useSnapshotPreview';
 
 /**
  * Colours come from the live theme (CSS custom properties, inherited from
@@ -76,12 +78,18 @@ export interface TimelineProps {
   /** Presence rows to reserve above the events row, top to bottom — the kinds
    *  this camera indexes. Reserved even while empty, like `marks`. */
   presenceRows?: PresenceKind[];
+  selectedMarkId?: string;
+  previewCamera?: string;
+  bookmarks?: { id: string; at: number; title: string }[];
+  onBookmarkClick?: (id: string) => void;
 }
 
 const LANE_H_MULTI = 40;   // per-camera band height when showing lanes
 const LANE_H_SINGLE = 60;  // the original single-lane height
-const MARK_STRIP_H = 18;   // the event row under a single lane
-const PRESENCE_ROW_H = 8;  // each person / vehicle row above it
+const MARK_STRIP_H = 28;
+const PRESENCE_ROW_H = 24;
+const TRACK_LABEL_W = 84;
+const ROW_LABELS = { person: 'People', vehicle: 'Vehicles', motion: 'Motion' };
 
 function fmtClock(epochSec: number): string {
   const d = new Date(epochSec * 1000), pad = (n: number) => String(n).padStart(2, '0');
@@ -95,6 +103,13 @@ export function Timeline(props: TimelineProps) {
   const size = useRef({ w: 0, h: 0 });
   const eatClick = useRef(false);
   const [hover, setHover] = useState<{ mark: TimelineMark; x: number } | null>(null);
+  const [point, setPoint] = useState<{ at: number; x: number } | null>(null);
+  const [width, setWidth] = useState(0);
+  const [groupIds, setGroupIds] = useState<string[]>([]);
+  const groups = useMemo(() => props.lanes ? [] : groupMarkers(props.marks ?? [], props.viewStart, props.viewEnd, width),
+    [props.marks, props.viewStart, props.viewEnd, props.lanes, width]);
+  const grouped = (props.marks ?? []).filter(m => groupIds.includes(m.id));
+  const thumbnail = useSnapshotPreview(props.previewCamera ?? '', props.previewCamera ? point?.at ?? null : null);
   const p = useRef(props);
   p.current = props;
 
@@ -115,6 +130,7 @@ export function Timeline(props: TimelineProps) {
     const w = rect.width, hh = rect.height;
     if (!w || !hh) return null;
     if (w !== size.current.w || hh !== size.current.h) {
+      if (w !== size.current.w) setWidth(w);
       const dpr = window.devicePixelRatio || 1;
       for (const c of [baseRef.current, headRef.current]) {
         if (c) { c.width = w * dpr; c.height = hh * dpr; }
@@ -214,7 +230,11 @@ export function Timeline(props: TimelineProps) {
         if (m.row !== kind || !visible(m)) continue;
         const x1 = timeToPx(m.start * 1000, w);
         const x2 = timeToPx((m.end ?? m.start) * 1000, w);
-        ctx.fillRect(x1, rowTop + 2, Math.max(2, x2 - x1), PRESENCE_ROW_H - 3);
+        ctx.fillRect(x1, rowTop + 6, Math.max(3, x2 - x1), PRESENCE_ROW_H - 12);
+        if (m.id === p.current.selectedMarkId) {
+          ctx.strokeStyle = C.head; ctx.lineWidth = 2;
+          ctx.strokeRect(x1 - 2, rowTop + 3, Math.max(7, x2 - x1 + 4), PRESENCE_ROW_H - 6);
+        }
       }
       ctx.globalAlpha = 1;
     });
@@ -222,8 +242,10 @@ export function Timeline(props: TimelineProps) {
     const evTop = top + rows.length * PRESENCE_ROW_H;
     const mid = evTop + MARK_STRIP_H / 2;
     const r = Math.min(5, MARK_STRIP_H / 2 - 2);
+    const clustered = new Set(groupMarkers(marks, viewStart, viewEnd, w).filter(g => g.marks.length > 1)
+      .flatMap(g => g.marks.map(m => m.id)));
     for (const m of marks) {
-      if (m.row !== 'event' || !visible(m)) continue;
+      if (m.row !== 'event' || !visible(m) || clustered.has(m.id)) continue;
       const sMs = m.start * 1000;
       const eMs = (m.end ?? m.start) * 1000;
       ctx.fillStyle = m.color;
@@ -239,6 +261,11 @@ export function Timeline(props: TimelineProps) {
       ctx.beginPath();
       ctx.moveTo(x1, mid - r); ctx.lineTo(x1 + r, mid); ctx.lineTo(x1, mid + r); ctx.lineTo(x1 - r, mid);
       ctx.closePath(); ctx.fill();
+      if (m.id === p.current.selectedMarkId) {
+        ctx.strokeStyle = C.head; ctx.lineWidth = 2;
+        const x2 = timeToPx(eMs, w);
+        ctx.strokeRect(x1 - r - 2, evTop + 3, Math.max(r * 2 + 4, x2 - x1 + r + 4), MARK_STRIP_H - 6);
+      }
     }
   };
 
@@ -311,7 +338,7 @@ export function Timeline(props: TimelineProps) {
   /* eslint-disable react-hooks/exhaustive-deps */
   useEffect(() => { drawBase(); drawHead(); },
     [props.viewStart, props.viewEnd, props.range, props.gaps, props.lanes, props.marks,
-     props.presenceRows]);
+     props.presenceRows, props.selectedMarkId]);
   useEffect(() => { drawHead(); }, [props.playhead, props.lanes]);
 
   // Repaint when the dashboard theme toggles — the canvas colours are read from
@@ -338,7 +365,7 @@ export function Timeline(props: TimelineProps) {
       const { viewStart, viewEnd, onViewChange } = p.current;
       const frac = (e.clientX - rect.left) / rect.width;
       const at = viewStart + frac * (viewEnd - viewStart);
-      const span = Math.max(10 * 60_000, Math.min(7 * 24 * 3600_000,
+      const span = Math.max(30_000, Math.min(7 * 24 * 3600_000,
         (viewEnd - viewStart) * (e.deltaY > 0 ? 1.3 : 0.77)));
       onViewChange(at - frac * span, at + (1 - frac) * span);
     };
@@ -379,6 +406,7 @@ export function Timeline(props: TimelineProps) {
       const dx = ev.clientX - startX;
       if (Math.abs(dx) > 5) moved = true;
       if (!moved) return;
+      setPoint(null); setHover(null);
       const rect = cont.getBoundingClientRect();
       const dt = (dx / rect.width) * (ve - vs);
       p.current.onViewChange(vs - dt, ve - dt);
@@ -395,30 +423,63 @@ export function Timeline(props: TimelineProps) {
   // Hour labels under the canvas (interval follows the zoom level).
   const viewHours = (props.viewEnd - props.viewStart) / 3600_000;
   let interval = 3600_000;
-  if (viewHours <= 1) interval = 10 * 60_000;
+  if (viewHours <= 1 / 60) interval = 10_000;
+  else if (viewHours <= 0.1) interval = 60_000;
+  else if (viewHours <= 0.25) interval = 2 * 60_000;
+  else if (viewHours <= 1) interval = 10 * 60_000;
   else if (viewHours > 6) interval = 2 * 3600_000;
   const labels: { pct: number; text: string }[] = [];
   for (let t = Math.ceil(props.viewStart / interval) * interval; t <= props.viewEnd; t += interval) {
     const pct = ((t - props.viewStart) / (props.viewEnd - props.viewStart)) * 100;
     if (pct < 0 || pct > 100) continue;
     const d = new Date(t), pad = (n: number) => String(n).padStart(2, '0');
-    labels.push({ pct, text: `${pad(d.getHours())}:${pad(d.getMinutes())}` });
+    labels.push({ pct, text: `${pad(d.getHours())}:${pad(d.getMinutes())}${viewHours <= 1 / 60 ? `:${pad(d.getSeconds())}` : ''}` });
   }
 
   const lanes = props.lanes;
   const laneH = lanes ? LANE_H_MULTI : LANE_H_SINGLE;
   const height = (lanes ? lanes.length : 1) * laneH + stripOf(props);
   const hm = hover?.mark;
+  const labeled = !lanes && !!props.marks;
 
   return (
     <div className="pb-timeline-wrap">
+      <div style={labeled ? { display: 'grid', gridTemplateColumns: `${TRACK_LABEL_W}px minmax(0, 1fr)`, margin: 'var(--s3) var(--s4) 0' } : undefined}>
+      {labeled && <div className="pb-track-labels" aria-label="Timeline tracks">
+        <span style={{ height: LANE_H_SINGLE }}>Recording</span>
+        {rowsOf(props).map(row => <span key={row} style={{ height: PRESENCE_ROW_H }}>{ROW_LABELS[row]}</span>)}
+        <span style={{ height: MARK_STRIP_H }}>AI events</span>
+      </div>}
       <div ref={contRef} className="pb-timeline"
            title={hover ? undefined : 'Click to seek · drag to pan · scroll to zoom'}
-           style={{ height, cursor: hover ? 'pointer' : undefined }}
+           style={{ height, cursor: hover ? 'pointer' : undefined, ...(labeled ? { margin: 0 } : {}) }}
            onClick={onClick} onMouseDown={onMouseDown}
-           onMouseMove={e => setHover(markAt(e))} onMouseLeave={() => setHover(null)}>
+           onMouseMove={e => {
+             if (e.buttons || (e.target instanceof Element && e.target.closest('button'))) { setPoint(null); setHover(null); return; }
+             const hit = markAt(e); setHover(hit);
+             const rect = e.currentTarget.getBoundingClientRect();
+             const x = e.clientX - rect.left;
+             const at = hit?.mark.start ?? (props.viewStart + x / rect.width * (props.viewEnd - props.viewStart)) / 1000;
+             const covered = !props.lanes && props.range && at >= props.range.earliest && at <= props.range.latest
+               && !props.gaps.some(g => at >= g.start && at < g.end);
+             setPoint(covered && props.previewCamera ? { x, at } : null);
+           }} onMouseLeave={() => { setHover(null); setPoint(null); }}>
         <canvas ref={baseRef} />
         <canvas ref={headRef} />
+        {groups.filter(g => g.marks.length > 1).map(g => <button key={g.marks.map(m => m.id).join(':')}
+          className="pb-marker-cluster" aria-label={`${g.marks.length} grouped events — zoom in`}
+          title={`${g.marks.length} events · click to zoom and choose`}
+          style={{ left: `${Math.min(98, Math.max(2, g.x / width * 100))}%`, top: LANE_H_SINGLE + rowsOf(props).length * PRESENCE_ROW_H + MARK_STRIP_H / 2 }}
+          onMouseDown={e => e.stopPropagation()}
+          onClick={e => {
+            e.stopPropagation(); setHover(null); setPoint(null); setGroupIds(g.marks.map(m => m.id));
+            const next = groupView(g, props.viewEnd - props.viewStart);
+            props.onViewChange(next.start, next.end);
+          }}>{g.marks.length}</button>)}
+        {!props.lanes && props.bookmarks?.filter(b => b.at * 1000 >= props.viewStart && b.at * 1000 <= props.viewEnd).map(b =>
+          <button key={b.id} className="pb-bookmark-pin" title={b.title} aria-label={`Bookmark: ${b.title}`}
+            style={{ left: `${Math.min(98, Math.max(2, (b.at * 1000 - props.viewStart) / (props.viewEnd - props.viewStart) * 100))}%` }}
+            onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); props.onBookmarkClick?.(b.id); }}>⚑</button>)}
         {/* Camera names float over their lane (multi only), never intercepting
             the click-to-seek — the canvas stays full-width so x→time is exact. */}
         {lanes && lanes.map((lane, i) => (
@@ -428,8 +489,15 @@ export function Timeline(props: TimelineProps) {
           </span>
         ))}
       </div>
-      {hm && (
-        <div className="pb-mark-tip" role="tooltip" style={{ left: hover.x }}>
+      </div>
+      {(hm || (props.previewCamera && point)) && (
+        <div className="pb-mark-tip pb-preview-tip" role="tooltip" style={{ left: `clamp(130px, ${(hover?.x ?? point!.x) + (labeled ? TRACK_LABEL_W : 0)}px, calc(100% - 150px))` }}>
+          {props.previewCamera && point && <>
+            {thumbnail?.url ? <img src={thumbnail.url} alt="Recorded frame preview" />
+              : <div className="pb-preview-placeholder">{thumbnail?.error ? 'Preview unavailable' : 'Loading preview…'}</div>}
+            <div className="hint">{fmtClock(thumbnail?.at ?? point.at)} · recorded frame</div>
+          </>}
+          {hm && <>
           <div className="pb-mark-tip-head">
             <span className="pb-mark-dot" style={{ background: hm.color }} />{hm.label}
           </div>
@@ -440,15 +508,25 @@ export function Timeline(props: TimelineProps) {
             {hm.zone && ` · ${hm.zone}`}
             {hm.confidence != null && ` · ${Math.round(hm.confidence * 100)}%`}
           </div>
+          </>}
         </div>
       )}
-      <div className="pb-labels">
+      <div className="pb-labels" style={labeled ? { marginLeft: `calc(var(--s4) + ${TRACK_LABEL_W}px)` } : undefined}>
         {labels.map((l, i) => (
-          <span key={i} style={{ position: 'absolute', left: `${l.pct}%`, transform: 'translateX(-50%)' }}>
+          <span key={i} style={{ position: 'absolute', left: `${l.pct}%`,
+            transform: l.pct < 5 ? 'none' : l.pct > 95 ? 'translateX(-100%)' : 'translateX(-50%)' }}>
             {l.text}
           </span>
         ))}
       </div>
+      {grouped.length > 0 && <div className="pb-grouped-events" role="group" aria-label="Grouped events">
+        <div className="pb-marker-heading"><strong>Choose an event ({grouped.length})</strong>
+          <button className="btn-ghost btn-sm" onClick={() => setGroupIds([])}>Close group</button></div>
+        <div className="pb-activity-items">{grouped.map(m => <button key={m.id} className="pb-activity-item"
+          onClick={() => { props.onMarkClick?.(m); setGroupIds([]); }}>
+          <span className="pb-mark-dot" style={{ background: m.color }} />{m.label}<time>{fmtClock(m.start)}</time>
+        </button>)}</div>
+      </div>}
     </div>
   );
 }

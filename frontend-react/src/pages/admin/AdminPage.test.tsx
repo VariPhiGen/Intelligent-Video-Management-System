@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AdminPage } from './AdminPage';
 import { useAuth } from '@/lib/auth';
@@ -12,6 +12,7 @@ vi.mock('./StorageTab', () => ({ StorageTab: () => null }));
 vi.mock('./ActivityTypesTab', () => ({ ActivityTypesTab: () => null }));
 vi.mock('./LabelClassesTab', () => ({ LabelClassesTab: () => null }));
 vi.mock('./QaSinkTab', () => ({ QaSinkTab: () => null }));
+vi.mock('./QualityReviewTab', () => ({ QualityReviewTab: () => <p>quality body</p> }));
 vi.mock('./QueryInterpretationTab', () => ({ QueryInterpretationTab: () => <p>planner body</p> }));
 
 const at = (url: string) => render(<MemoryRouter initialEntries={[url]}><AdminPage /></MemoryRouter>);
@@ -28,4 +29,12 @@ it('never shows the tab to a non-admin, even by deep link', () => {
   at('/admin?tab=query-interpretation');
   expect(screen.queryByText('Query interpretation')).toBeNull();
   expect(screen.queryByText('planner body')).toBeNull();
+});
+
+it('points the old Annotation Publishing tab at Quality review, where it moved', () => {
+  vi.mocked(useAuth).mockReturnValue({ me: {}, isAdmin: true } as never);
+  at('/admin?tab=qa-sink');
+  expect(screen.getByText(/Annotation Publishing is now part of/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Open Quality review' }));
+  expect(screen.getByText('quality body')).toBeInTheDocument();
 });

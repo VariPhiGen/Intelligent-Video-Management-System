@@ -756,6 +756,10 @@
 }
 .ptz-zchip:hover { border-color: var(--accentEdge); color: var(--text); }
 .ptz-zchip.on { background: var(--accentRing); border-color: var(--accentEdge); color: var(--accent2); }
+/* Before the camera's first status: neutral placeholders the size of a chip — not percent chips that a calibrated
+   camera would replace with 1× / 2× a moment later (PtzPad, usePtzState). */
+.ptz-zchip-skel { width: 34px; height: 21px; padding: 0; cursor: default; opacity: .55; }
+.ptz-zchip-skel:hover { border-color: var(--border2); }
 
 /* Speed: a bounded slider — stretched across a wide panel it read as a page divider, not a control. */
 .ptz-speed { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); max-width: 300px; width: 100%; }
@@ -840,6 +844,9 @@
 .ptz-click-marker::before, .ptz-click-marker::after { content: ''; position: absolute; background: var(--accent2); }
 .ptz-click-marker::before { left: 50%; top: 4px; bottom: 4px; width: 2px; margin-left: -1px; }
 .ptz-click-marker::after { top: 50%; left: 4px; right: 4px; height: 2px; margin-top: -1px; }
+/* A plain wheel over the picture scrolls the page; this says once how to zoom the camera instead (PtzClickLayer). */
+.ptz-wheel-hint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 5px 10px;
+  border-radius: 8px; background: rgba(0, 0, 0, .72); color: #fff; font-size: 12px; pointer-events: none; z-index: 3; }
 @keyframes ptz-marker-pulse {
   0%   { opacity: 1; transform: scale(.6); }
   30%  { opacity: 1; transform: scale(1); }
@@ -2388,3 +2395,203 @@ label > .es-h { margin-bottom: 0; }
 .hm-card-selected { outline: 2px solid var(--accent); outline-offset: -2px; }
 .hm-pick { cursor: pointer; }
 .hm-toolbar { display: flex; justify-content: space-between; align-items: flex-end; gap: var(--s3); flex-wrap: wrap; }
+
+/* ── Quality review (/quality) ─────────────────────────────────────────────
+   The frame sits in a wrapper that shrinks to the painted image, so the box's
+   fractions are fractions of the wrapper — no letterbox arithmetic. */
+.qr-page { display: flex; flex-direction: column; gap: var(--s3); min-height: 0; }
+.qr-toolbar { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.qr-toolbar-actions { display: flex; align-items: center; gap: var(--s2); margin-left: auto; }
+.qr-toolbar .page-tabs { margin: 0; }
+.qr-note { padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--surface2); color: var(--text2); font-size: 13px; }
+.qr-note-err { border-color: color-mix(in srgb, var(--red) 40%, transparent); color: var(--red); }
+.qr-body { display: grid; grid-template-columns: minmax(260px, 360px) 1fr; gap: var(--s3); min-height: 0; }
+@media (max-width: 860px) { .qr-body { grid-template-columns: 1fr; } }
+.qr-list { display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: calc(100vh - 220px); }
+.qr-row { display: grid; gap: 2px; text-align: left; padding: var(--s2) var(--s3); cursor: pointer;
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text); }
+.qr-row:hover { border-color: var(--border2); }
+.qr-row.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accentRing); }
+.qr-row-label { font-weight: 600; }
+.qr-kind { justify-self: start; font-size: 10.5px; font-weight: 650; padding: 1px 6px; border-radius: var(--r-full);
+  background: var(--accentSoft); color: var(--accent); }
+.qr-kind-ai_event { background: var(--yellowSoft); color: var(--yellow); }
+.qr-expiry { font-size: 11.5px; color: var(--muted); }
+.qr-expiry.soon { color: var(--yellow); }
+.qr-pager { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s2) 0; }
+.qr-detail { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s3);
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); min-width: 0; }
+.qr-detail-empty { align-items: center; justify-content: center; min-height: 240px; }
+.qr-detail-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s3); }
+.qr-detail-title { font-size: 16px; font-weight: 650; }
+.qr-state { font-size: 11.5px; font-weight: 650; padding: 2px 8px; border-radius: var(--r-full);
+  background: var(--surface2); color: var(--text2); white-space: nowrap; }
+.qr-state-approved { background: var(--greenSoft); color: var(--green); }
+.qr-state-rejected { background: var(--redSoft); color: var(--red); }
+.qr-frame { position: relative; display: inline-block; align-self: flex-start; max-width: 100%; line-height: 0;
+  background: #0a0e13; border-radius: var(--r-xs); overflow: hidden; }
+.qr-frame img { display: block; max-width: 100%; max-height: 62vh; width: auto; height: auto; }
+.qr-frame-missing { display: grid; place-items: center; min-height: 200px; padding: var(--s3); text-align: center;
+  background: var(--surface2); color: var(--muted); border-radius: var(--r-xs); font-size: 13px; }
+.qr-box { position: absolute; border: 2px solid var(--yellow); border-radius: 2px; pointer-events: none;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(0, 0, 0, .3); }
+.qr-box-tag { position: absolute; top: -2px; left: -2px; transform: translateY(-100%); line-height: 1.4;
+  padding: 1px 5px; border-radius: var(--r-xs) var(--r-xs) 0 0; background: var(--yellow); color: #111;
+  font-family: var(--mono); font-size: 9.5px; font-weight: 650; white-space: nowrap; }
+.qr-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px var(--s3); margin: 0; font-size: 13px; }
+.qr-facts dt { color: var(--muted); }
+.qr-facts dd { margin: 0; overflow-wrap: anywhere; }
+.qr-publish { font-size: 12.5px; padding: var(--s2) var(--s3); border-radius: var(--r-md);
+  background: var(--surface2); color: var(--text2); }
+.qr-publish-sent { background: var(--greenSoft); color: var(--green); }
+.qr-publish-failed { background: var(--redSoft); color: var(--red); }
+/* Where a decision was sent, one line per destination (quality_outputs.py). */
+.qr-outputs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.qr-output { font-size: 12.5px; padding: var(--s2) var(--s3); border-radius: var(--r-md);
+  background: var(--surface2); color: var(--text2); overflow-wrap: anywhere; }
+.qr-output-sent { background: var(--greenSoft); color: var(--green); }
+.qr-output-failed, .qr-output-expired { background: var(--redSoft); color: var(--red); }
+.qr-decide { display: grid; gap: 6px; }
+.qr-decide textarea { width: 100%; resize: vertical; }
+.qr-actions { display: flex; gap: var(--s2); }
+.qr-settings { display: grid; gap: var(--s3); }
+.qr-switch { display: grid; grid-template-columns: auto 1fr; gap: var(--s2); align-items: start; cursor: pointer; }
+.qr-switch > span { display: grid; gap: 2px; }
+/* Slice 2: filters, row selection for bulk reject, settings checklist and limits. */
+.qr-filters { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.qr-filters label { display: inline-flex; align-items: center; gap: 6px; }
+.qr-filters select { width: auto; max-width: 220px; }
+.qr-range { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.qr-range input { width: auto; }
+/* The volume guard's and storage notes share one line: separate facts, one band. */
+.qr-note-line { display: flex; flex-wrap: wrap; gap: 4px var(--s3); }
+.qr-note-line > span + span::before { content: '·'; margin-right: var(--s3); color: var(--muted); }
+/* Administration → Quality review: two titled groups in one panel. */
+.qr-settings-group { display: grid; gap: var(--s3); }
+.qr-settings-group + .qr-settings-group { padding-top: var(--s3); border-top: 1px solid var(--border); }
+.qr-settings-title { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.qr-row-wrap { display: grid; grid-template-columns: 1fr; }
+.qr-row-wrap.selectable { grid-template-columns: auto 1fr; align-items: center; gap: var(--s2); }
+.qr-row-check { margin: 0; }
+.qr-bulk { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 0 2px; }
+.qr-actions { align-items: center; flex-wrap: wrap; }
+.qr-keys { margin-left: auto; }
+.qr-activities { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px var(--s3);
+  margin: 0; padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--r-md); }
+.qr-activities legend { padding: 0 4px; }
+.qr-activities:disabled { opacity: .55; }
+.qr-check { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+/* Administration → Quality review: three cards (QualityReviewTab, DecisionOutputs). */
+.qrs { display: grid; gap: var(--s4); }
+.qrs-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
+.qrs-body { display: grid; gap: var(--s3); }
+.qrs-hint { display: block; font-size: 12.5px; font-weight: 400; color: var(--muted); }
+.qrs-toggle { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s3); align-items: center; cursor: pointer; }
+.qrs-toggle > span { display: grid; gap: 2px; }
+.qrs-toggle + .qrs-toggle { padding-top: var(--s3); border-top: 1px solid var(--border); }
+.qrs-toggle-card { padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-md); }
+.qrs-activities { margin: 0; padding: 0; border: 0; display: grid; gap: var(--s2); }
+.qrs-activities legend { padding: 0; margin-bottom: var(--s2); font-weight: 600; font-size: 13px; }
+.qrs-activities legend .qrs-hint { display: inline; margin-left: 6px; }
+.qrs-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.qrs-chips .chip-toggle { font-size: 12.5px; padding: 4px 10px; }
+/* The chip is the control; its checkbox stays for keyboards and screen readers. */
+.qrs-chips .chip-toggle { position: relative; }
+.qrs-chips input[type="checkbox"].sr-only { position: absolute; width: 1px; height: 1px; min-width: 0; margin: 0; padding: 0;
+  opacity: 0; pointer-events: none; }
+.qrs-chips .chip-toggle:has(input:focus-visible) { box-shadow: 0 0 0 3px var(--accentRing); }
+.qrs-chips .chip-toggle:has(input:disabled) { cursor: default; }
+.qrs-chip-n { color: var(--muted); }
+.chip-toggle.on .qrs-chip-n { color: inherit; opacity: .75; }
+.qrs-gone { border-style: dashed; }
+.qrs-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s3) var(--s4); }
+.qrs-field { display: grid; gap: 6px; align-content: start; font-size: 12.5px; color: var(--text2); }
+.qrs-unit { display: flex; align-items: center; gap: 6px; }
+.qrs-unit input { width: 100%; min-width: 0; }
+.qrs-unit > span { color: var(--muted); white-space: nowrap; }
+.qrs-foot { margin: 0; }
+.qrs-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s5); }
+.qrs-col { display: grid; gap: var(--s2); align-content: start; }
+.qrs-col-head { display: grid; gap: 2px; margin-bottom: 2px; }
+.qrs-col-head b { font-size: 14px; }
+.qrs-add { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.qrs-add select { width: auto; flex: 1 1 200px; max-width: 320px; }
+@media (max-width: 960px) { .qrs-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } .qrs-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 520px) { .qrs-fields { grid-template-columns: minmax(0, 1fr); } }
+/* One destination row. */
+.qrd { display: grid; gap: var(--s2); padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+.qrd-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: var(--s2) var(--s3); align-items: center; }
+.qrd-icon { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-md);
+  background: var(--surface2); color: var(--text2); }
+.qrd-name { display: grid; min-width: 0; }
+.qrd-name b { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qrd-name span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.qrd-pill { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: var(--r-full); }
+.qrd-pill.on { background: var(--greenSoft); color: var(--green); }
+.qrd-pill.off { background: var(--surface2); color: var(--muted); }
+.qrd-actions { display: inline-flex; gap: 4px; }
+.qrd-warn { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); font-size: 12.5px;
+  padding: 6px 10px; border-radius: var(--r-sm); background: var(--yellowSoft); color: var(--yellow); }
+.qrd-opts { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: center; padding-left: 44px; }
+.qrd-opt { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-size: 12.5px; }
+.qrd-opt-l { color: var(--muted); }
+.qrd-opt select { width: auto; padding-top: 4px; padding-bottom: 4px; font-size: 12.5px; }
+.qrd-gone { border-style: dashed; }
+@media (max-width: 520px) { .qrd-top { grid-template-columns: auto minmax(0, 1fr) auto; } .qrd-actions { grid-column: 2 / -1; } .qrd-opts { padding-left: 0; } }
+.qr-limits { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2) var(--s3); }
+.qr-limits > span { grid-column: 1 / -1; }
+@media (max-width: 560px) { .qr-limits { grid-template-columns: 1fr; } }
+
+/* PresetViewScope: which view of a PTZ camera the Zones / AI Config tabs edit — one card per view. */
+.pvs { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.pvs-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; font-size: 13px; }
+.pvs-mode { padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--border2); color: var(--text2); white-space: nowrap; }
+.pvs-mode.on { border-color: var(--accentEdge); color: var(--accent2); background: var(--accentRing); }
+.pvs-note { font-size: 11.5px; color: var(--text2); }
+.pvs-head .pvs-note { flex: 1 1 280px; }
+/* Chips that wrap, not a row that scrolls: the picked view must never be off screen (a camera with twenty presets). */
+.pvs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pvs-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font: inherit; font-size: 12.5px;
+  border: 1px solid var(--border2); background: var(--surface2); color: var(--text2); cursor: pointer; white-space: nowrap; }
+.pvs-chip:hover { border-color: var(--accentEdge); color: var(--text); }
+.pvs-chip:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accentRing); }
+.pvs-chip.has-ai { color: var(--text); font-weight: 600; }
+.pvs-chip.on { border-color: var(--accent); background: var(--accent); color: var(--onAccent); font-weight: 600; }
+.pvs-chip.warn:not(.on) { border-color: var(--yellow); }
+.pvs-chip-ai { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: 999px; background: var(--accentRing); color: var(--accent2); }
+.pvs-chip.on .pvs-chip-ai { background: rgba(255,255,255,.22); color: inherit; }
+.pvs-chip-flag { font-size: 11px; font-weight: 500; color: var(--yellow); }
+.pvs-chip.on .pvs-chip-flag { color: inherit; }
+.pvs-detail { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.pvs-detail-text { color: var(--text2); }
+.pvs-detail-text b { color: var(--text); }
+.pvs-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pvs-review { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; font-size: 12.5px;
+  border: 1px solid var(--accentEdge); background: var(--accentRing); }
+.pvs-review.paused { border-color: var(--yellow); background: var(--yellowSoft); }
+.pvs-review-text { flex: 1 1 320px; }
+.pvs-before { flex-basis: 100%; }
+.pvs-before img { max-width: 480px; width: 100%; border-radius: 4px; margin-top: 4px; }
+.pvs-archived-list { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.pvs-archived-card { width: 220px; padding: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface2); }
+.pvs-archived-card img { width: 100%; border-radius: 4px; }
+
+/* Add-camera form and scan results */
+.wz-method { text-align: left; font: inherit; }
+.wz-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--muted); font-size: 12px; }
+.wz-manual-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+.wz-section-title { font-size: 14px; margin: 20px 0 12px; }
+.wz-installation { margin: 12px 0 18px; }
+.wz-installation summary { cursor: pointer; color: var(--text2); font-size: 13px; margin-bottom: 12px; }
+.wz-results { margin-top: 18px; }
+.wz-results .wz-field { max-width: 380px; }
+.wz-result-list { max-height: 260px; overflow: auto; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--r-md); }
+.wz-result { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.wz-result:last-child { border-bottom: 0; }
+@media (max-width: 600px) {
+  .wz-manual-grid, .wz-result { grid-template-columns: 1fr; }
+  .wz-result { gap: 3px; }
+  .wz-steps { overflow-x: auto; }
+}

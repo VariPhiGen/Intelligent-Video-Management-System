@@ -6,13 +6,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { MotionConfig, motion, useAnimationControls, useReducedMotion } from 'motion/react';
 import { LICENSE_NAME, LICENSE_URL, SOURCE_URL, SOURCE_CONFIGURED } from '../lib/legal';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Navigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { apiFetch } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { adminAccessCaps, extensionNav } from '@/extensions';
 import { ChangePasswordModal } from '@/components/ChangePasswordModal';
 import { BRAND, Logo, SiteChip } from '@/components/Logo';
 import { Icon, navIcon } from '@/components/Icon';
+import { LockedFeature } from '@/components/LockedFeature';
 
 // Descending privilege — mirrors ROLE_PRIORITY in the api's
 // extensions/identity/users.py, so the badge shows the same primary role the
@@ -30,7 +31,7 @@ const TITLES: Record<string, string> = {
   '/timelapse': 'Time-lapse',
   '/map': 'Map', '/peripherals': 'Peripherals', '/cameras': 'Camera Inventory',
   '/cameras/add': 'Add cameras', '/cameras/config': 'Configuration',
-  '/ai': 'AI Analytics', '/data-collection': 'Data Collection',
+  '/ai': 'AI Analytics', '/data-collection': 'Data Collection', '/quality': 'Quality',
   '/admin': 'Administration',
   // Extension pages title themselves from the nav entry they registered — the
   // header must not carry a route the build may not contain.
@@ -128,24 +129,43 @@ function Fleet({ health }: { health: { live: number; enabled: number } | 'down' 
   );
 }
 
-// `cap` is the capability that reveals the item (from the Roles & permissions
-// matrix). Admin holds every capability, so admin sees everything. `/admin`
-// gates on the admin role directly, not a capability.
+// `description` is one line, from the user's side, that the locked page shows
+// so someone without access knows what they are asking for.
+// `cap` is the capability that unlocks the item (from the Roles & permissions
+// matrix). Admin holds every capability, so admin sees everything. A denied
+// item stays in the rail with a lock and its route shows LockedFeature — see
+// that component for why it no longer vanishes. `/admin` gates on the admin
+// role directly, not a capability, and is still hidden from non-admins: it is
+// not one feature someone can be granted, and a locked "Administration" in
+// every operator's rail would be noise.
 const NAV = [
   { section: 'Operate' },
-  { to: '/live', glyph: '▦', label: 'Live View', cap: 'live_view' },
-  { to: '/smartsearch', glyph: '✦', label: 'Smart Search', cap: 'smart_search' },
-  { to: '/playback', glyph: '⏱', label: 'Playback & Cases', cap: 'playback_search' },
-  { to: '/timelapse', glyph: '◷', label: 'Time-lapse', cap: 'timelapse_view' },
-  { to: '/map', glyph: '⬡', label: 'Map', cap: 'map_view' },
+  { to: '/live', glyph: '▦', label: 'Live View', cap: 'live_view',
+    description: 'Watch live video from your cameras.' },
+  { to: '/smartsearch', glyph: '✦', label: 'Smart Search', cap: 'smart_search',
+    description: "Find people and vehicles in recorded footage by describing what you're looking for." },
+  { to: '/playback', glyph: '⏱', label: 'Playback & Cases', cap: 'playback_search',
+    description: 'Watch recorded footage from any camera and collect clips into cases.' },
+  { to: '/timelapse', glyph: '◷', label: 'Time-lapse', cap: 'timelapse_view',
+    description: "Browse a camera's stills day by day and turn any range into a time-lapse video." },
+  { to: '/map', glyph: '⬡', label: 'Map', cap: 'map_view',
+    description: 'See where your cameras are on the site plan, with their live status.' },
   { section: 'Manage' },
-  { to: '/peripherals', glyph: '⚡', label: 'Peripherals', cap: 'peripherals' },
-  { to: '/cameras', glyph: '▤', label: 'Cameras', counted: true, cap: 'camera_view' },
-  { to: '/ai', glyph: '▣', label: 'AI Analytics', cap: 'ai_analytics' },
+  { to: '/peripherals', glyph: '⚡', label: 'Peripherals', cap: 'peripherals',
+    description: 'Control sirens, barriers and other connected devices, and the rules that trigger them.' },
+  { to: '/cameras', glyph: '▤', label: 'Cameras', counted: true, cap: 'camera_view',
+    description: 'Add cameras, change their settings and see which ones are online.' },
+  { to: '/ai', glyph: '▣', label: 'AI Analytics', cap: 'ai_analytics',
+    description: 'Review AI detections, activity events and heatmaps from your cameras.' },
   { section: 'AI Workspace' },
   // Server-enforced, not a page toggle: /api/datasets rejects a principal
   // without `data_collection`, so hiding this entry and gating the routes agree.
-  { to: '/data-collection', glyph: '◫', label: 'Data Collection', cap: 'data_collection' },
+  { to: '/data-collection', glyph: '◫', label: 'Data Collection', cap: 'data_collection',
+    description: 'Sample training images from recorded footage.' },
+  // Server-enforced like Data Collection: every /api/quality route, the
+  // frame included, refuses a principal without `qa_review`.
+  { to: '/quality', glyph: '✓', label: 'Quality', cap: 'qa_review',
+    description: 'Approve or reject manual labels and AI events before they are sent on.' },
   { section: 'Govern' },
   { to: '/admin', glyph: '⚷', label: 'Administration', adminOnly: true },
 ] as const;
@@ -167,6 +187,47 @@ const NAV_WITH_EXTENSIONS: readonly any[] = (() => {
   }
   return out;
 })();
+
+type NavEntry = { to: string; label: string; cap?: string; description?: string };
+
+/**
+ * The rail entry that owns `path`: the longest `to` that equals it or is a
+ * path-segment prefix of it, so /cameras/config is governed by /cameras and
+ * /mapping would not be by /map.
+ */
+export function navEntryFor(path: string): NavEntry | null {
+  let best: NavEntry | null = null;
+  for (const item of NAV_WITH_EXTENSIONS) {
+    if ('section' in item) continue;
+    if ((path === item.to || path.startsWith(`${item.to}/`)) && (!best || item.to.length > best.to.length)) {
+      best = item;
+    }
+  }
+  return best;
+}
+
+/** Denied only on an explicit false: the same forward-compatible rule as before. */
+const isLocked = (item: { cap?: string }, perms: Record<string, boolean>) =>
+  !!item.cap && perms[item.cap] === false;
+
+/**
+ * The first rail feature this principal can open — where `/` and unknown URLs
+ * land. It was always /live, so a role denied Live View started every session
+ * on a locked page, which reads as broken. /live stays the answer for every
+ * default role and when nothing is open at all, where its locked page is the
+ * honest thing to show.
+ */
+export function homePath(perms: Record<string, boolean>): string {
+  const first = NAV_WITH_EXTENSIONS.find(i =>
+    !('section' in i) && !('adminOnly' in i && i.adminOnly) && !isLocked(i, perms));
+  return first?.to ?? '/live';
+}
+
+/** Route element for `/` and the catch-all. Auth has settled before routes mount. */
+export function HomeRedirect() {
+  const { me } = useAuth();
+  return <Navigate to={homePath(me?.permissions || {})} replace />;
+}
 
 export function Shell() {
   const { me, isAdmin, logout } = useAuth();
@@ -254,6 +315,16 @@ export function Shell() {
     || Object.entries(TITLES).find(([p]) => loc.pathname.startsWith(p))?.[1] || BRAND.name;
   const nextTheme = theme === 'dark' ? 'light' : 'dark';
 
+  // A capability is granted unless the map explicitly says false, so a
+  // principal whose /me predates a new capability is not locked out of it.
+  const perms: Record<string, boolean> = me?.permissions || {};
+  const here = navEntryFor(loc.pathname);
+  const lockedHere = here && isLocked(here, perms) ? here : null;
+  // Every VMS role the principal holds, by label. Permissions are the union of
+  // them, so the locked page must not blame one role when there are several.
+  // Keycloak's own roles (offline_access, default-roles-…) are not listed.
+  const roleLabels = ROLE_PRIORITY.filter(([r]) => roles.includes(r)).map(([, l]) => l);
+
   // The browser tab, history and bookmarks said "Camera Management" on every
   // page; they now say where you are.
   useEffect(() => {
@@ -275,10 +346,8 @@ export function Shell() {
         <Logo />
         <nav>
           {(() => {
-            // Roles & permissions gating: hide surfaces the principal can't use.
-            // A capability is granted unless the map explicitly says false, so a
-            // principal whose /me predates a new capability still sees the item.
-            const perms: Record<string, boolean> = me?.permissions || {};
+            // Roles & permissions gating. Ordinary items are never hidden: a
+            // denied one is drawn locked. Only Administration is removed.
             const allowed = NAV_WITH_EXTENSIONS.filter(item => {
               if ('section' in item) return true;
               // A non-admin reaches Administration if an extension contributed
@@ -289,7 +358,6 @@ export function Shell() {
               if ('adminOnly' in item && item.adminOnly) {
                 return isAdmin || adminAccessCaps.some(c => perms[c] === true);
               }
-              if ('cap' in item && perms[item.cap] === false) return false;
               return true;
             });
             // Drop a section header that has no visible items under it.
@@ -299,13 +367,20 @@ export function Shell() {
           })().map((item, i) => {
             if ('section' in item) return <div key={i} className="nav-section">{item.section}</div>;
             const icon = navIcon(item.to);
+            const locked = isLocked(item, perms);
             return (
-              <NavLink key={item.to} to={item.to} title={item.label}
-                className={({ isActive }) =>
-                  isActive || (item.to === '/cameras' && loc.pathname.startsWith('/cameras')) ? 'active' : ''}>
+              <NavLink key={item.to} to={item.to}
+                title={locked ? `${item.label} — locked. Ask your administrator for access.` : item.label}
+                aria-label={locked ? `${item.label} (locked)` : undefined}
+                className={({ isActive }) => [
+                  isActive || (item.to === '/cameras' && loc.pathname.startsWith('/cameras')) ? 'active' : '',
+                  locked ? 'locked' : '',
+                ].filter(Boolean).join(' ')}>
                 <span className="nav-glyph">{icon ? <Icon name={icon} /> : item.glyph}</span>
                 <span className="nav-label">{item.label}</span>
-                {'counted' in item && item.counted && camCount != null && <span className="nav-count">{camCount}</span>}
+                {locked
+                  ? <span className="nav-lock" aria-hidden="true"><Icon name="lock" size={14} /></span>
+                  : 'counted' in item && item.counted && camCount != null && <span className="nav-count">{camCount}</span>}
               </NavLink>
             );
           })}
@@ -368,7 +443,10 @@ export function Shell() {
           </div>
         </header>
         <motion.main animate={pageMotion}>
-          <Outlet />
+          {lockedHere
+            ? <LockedFeature feature={lockedHere.label} icon={navIcon(lockedHere.to)}
+                description={lockedHere.description} roles={roleLabels} subject={me?.kind === 'user' ? me.subject : undefined} />
+            : <Outlet />}
         </motion.main>
       </div>
     </div>

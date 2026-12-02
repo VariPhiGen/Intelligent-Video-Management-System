@@ -20,9 +20,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.config import settings  # noqa: E402
-from backend.services import analytics_client as ac  # noqa: E402
-from backend.services.analytics_client import (Desired, config_fingerprint,  # noqa: E402
-                                               desired_sets)
+from backend.services.analytics import analytics_client as ac  # noqa: E402
+from backend.services.analytics.analytics_client import Desired, config_fingerprint, desired_sets
 
 ZONE = {"kind": "zone", "name": "Zone 1", "color": "#4fd1c5",
         "points": [[0.1, 0.2], [0.9, 0.2], [0.5, 0.9]], "direction": None}
@@ -77,7 +76,7 @@ def test_the_indexing_half_matches_smart_searchs_own_rule():
     detected and never stored. Compared against the real function."""
     import inspect
 
-    from backend.services import smartsearch_sync
+    from backend.services.search import smartsearch_sync
     src = inspect.getsource(smartsearch_sync.reconcile_loop)
     assert "en and idx and dom" in src, (
         "Smart Search's desired-set rule changed shape; check that "

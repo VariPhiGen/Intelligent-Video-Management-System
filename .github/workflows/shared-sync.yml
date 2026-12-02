@@ -1,7 +1,7 @@
 # One owner per shared module — keeping the vendored copies honest.
 #
-# There is exactly one motion implementation: services/frames/broker/motion.py.
-# Three services run it, and each builds from its own directory as its Docker
+# There is exactly one motion implementation:
+# services/motion/detector/motion_core.py. Three services run it, and each builds from its own directory as its Docker
 # context, so none can import a file outside itself. The file is therefore
 # COPIED into the two consumers by scripts/sync_shared.py, and a copy that
 # drifts is the duplication this replaced quietly coming back — two
@@ -21,15 +21,21 @@ name: shared-sync
 
 on:
   pull_request:
+    # Every source and every copy in scripts/sync_shared.py's ARTIFACTS. A
+    # source missing here lets a PR edit it without re-syncing and never start
+    # this check; tests/test_workflows.py fails when the two lists disagree.
     paths:
-      - "services/frames/broker/motion.py"
-      - "services/frames/tests/golden_frames.py"
-      - "services/frames/tests/golden_motion.json"
-      - "services/smartsearch/index/canonical_motion.py"
+      # Sources
+      - "services/motion/detector/motion_core.py"
       - "services/smartsearch/index/backends.py"
       - "services/smartsearch/index/hardware.py"
+      - "services/smartsearch/index/face_weights.py"
+      # Generated copies
+      - "services/frames/broker/motion.py"
       - "services/analytics/analytics/*.py"
+      # Golden fixtures, source and copies alike
       - "services/*/tests/golden_*"
+      # The machinery itself
       - "scripts/sync_shared.py"
       - ".github/workflows/shared-sync.yml"
   workflow_dispatch:
@@ -39,13 +45,14 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # Runner chosen by CI_RUNS_ON; see "WHERE IT RUNS" in tests.yml.
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      # No dependencies on purpose: sync_motion.py is stdlib only, so this job
+      # No dependencies on purpose: sync_shared.py is stdlib only, so this job
       # cannot go red because a wheel moved.
       - name: Vendored copies match their source
         run: python3 scripts/sync_shared.py --check

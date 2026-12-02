@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import StubSession
-from backend.services import ai_events
+from backend.services.events import ai_events
 
 pytestmark = pytest.mark.asyncio
 

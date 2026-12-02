@@ -15,7 +15,7 @@
 import { expect, test } from '@playwright/test';
 import { anonymous } from '../support/api';
 import { APP_READY, login, submitKeycloakForm } from '../support/auth';
-import { KEYCLOAK_PORT, REALM, USERS } from '../support/env';
+import { HLS_PUBLIC_PORT, KEYCLOAK_PORT, REALM, USERS } from '../support/env';
 import { BAD_LOGIN_USER, clearLoginFailures } from '../support/keycloak';
 
 test.describe('J2 · authentication failure and session behaviour', () => {
@@ -161,9 +161,14 @@ test.describe('J2 · authentication failure and session behaviour', () => {
       expect(resp.status()).toBe(200);
       const cfg = await resp.json();
       expect(cfg.mode).toBe('oidc');
+      // hls_port: the host port live video is published on, so the SPA asks
+      // for the port that is actually published (see frontend lib/liveConfig.ts).
+      // A port number, public on purpose. Any further key added here should be
+      // a deliberate decision, which is what pinning the set is for.
       expect(Object.keys(cfg).sort()).toEqual(
-        ['client_id', 'mode', 'port', 'realm', 'url'],
+        ['client_id', 'hls_port', 'mode', 'port', 'realm', 'url'],
       );
+      expect(cfg.hls_port).toBe(Number(HLS_PUBLIC_PORT));
       // No secret has any business here.
       expect(JSON.stringify(cfg)).not.toMatch(/secret|password|key/i);
     } finally {

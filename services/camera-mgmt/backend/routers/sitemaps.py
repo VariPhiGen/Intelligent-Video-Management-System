@@ -15,18 +15,25 @@ from fastapi import (
     APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile,
 )
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from ..db import get_db
 from ..models import (
-    CalibrationBody, Camera, HaPlacementsBody, Peripheral, Sitemap,
-    SitemapHaPlacement, SitemapMeta, SITEMAP_MAX_BYTES, image_dimensions,
-    sniff_image_content_type, validate_sitemap_dimensions,
+    CalibrationBody,
+    Camera,
+    HaPlacementsBody,
+    Sitemap,
+    SitemapHaPlacement,
+    SitemapMeta,
+    SITEMAP_MAX_BYTES,
+    image_dimensions,
+    sniff_image_content_type,
+    validate_sitemap_dimensions,
 )
 from ..security import Principal
 from ..services import audit as audit_svc
 from ..services.policy import require_capability
+from ..services import camera_store, sitemap_store
 
 router = APIRouter(prefix="/sitemaps", tags=["sitemaps"])
 
@@ -59,9 +66,7 @@ def _map_counts(rows: list[Camera]) -> dict[int, tuple[int, int]]:
 
 
 async def _get_or_404(db, sitemap_id: int) -> Sitemap:
-    row = (
-        await db.execute(select(Sitemap).where(Sitemap.id == sitemap_id))
-    ).scalars().first()
+    row = await sitemap_store.get(db, sitemap_id)
     if row is None:
         raise HTTPException(404, f"Sitemap {sitemap_id} not found")
     return row
@@ -86,13 +91,7 @@ async def _ha_pins(db, sitemap_ids: list[int]) -> dict[int, list[dict]]:
     survives a re-created row; the numeric id never leaves the database."""
     if not sitemap_ids:
         return {}
-    rows = (await db.execute(
-        select(SitemapHaPlacement.sitemap_id, Peripheral.slug,
-               SitemapHaPlacement.x, SitemapHaPlacement.y)
-        .join(Peripheral, Peripheral.id == SitemapHaPlacement.peripheral_id)
-        .where(SitemapHaPlacement.sitemap_id.in_(sitemap_ids))
-        .order_by(Peripheral.name.asc())
-    )).all()
+    rows = await sitemap_store.ha_pins(db, sitemap_ids)
     out: dict[int, list[dict]] = {}
     for sid, slug, x, y in rows:
         out.setdefault(sid, []).append({"id": slug, "x": x, "y": y})
@@ -101,10 +100,8 @@ async def _ha_pins(db, sitemap_ids: list[int]) -> dict[int, list[dict]]:
 
 @router.get("")
 async def list_sitemaps(db=Depends(get_db)) -> list[SitemapMeta]:
-    maps = (
-        await db.execute(select(Sitemap).order_by(Sitemap.name.asc()))
-    ).scalars().all()
-    cams = (await db.execute(select(Camera))).scalars().all()
+    maps = await sitemap_store.all_by_name(db)
+    cams = await camera_store.every(db)
     counts = _map_counts(cams)
     pins = await _ha_pins(db, [s.id for s in maps])
     return [_meta(s, counts.get(s.id, (0, 0)), pins.get(s.id)) for s in maps]
@@ -137,11 +134,7 @@ async def upload_sitemap(
         problem = validate_sitemap_dimensions(*dims)
         if problem:
             raise HTTPException(422, detail=problem)
-    dup = (
-        await db.execute(
-            select(Sitemap).where(func.lower(Sitemap.name) == name.strip().lower())
-        )
-    ).scalars().first()
+    dup = await sitemap_store.named(db, name)
     if dup:
         raise HTTPException(409, detail=f"A sitemap named '{dup.name}' already exists")
     row = Sitemap(
@@ -193,14 +186,7 @@ async def rename_sitemap(
     new_name = body.name.strip()
     # Case-insensitive duplicate pre-check, excluding the row being renamed so
     # a case-only rename of the same map (e.g. "lobby" -> "Lobby") still works.
-    dup = (
-        await db.execute(
-            select(Sitemap).where(
-                func.lower(Sitemap.name) == new_name.lower(),
-                Sitemap.id != sitemap_id,
-            )
-        )
-    ).scalars().first()
+    dup = await sitemap_store.named(db, new_name, exclude_id=sitemap_id)
     if dup:
         raise HTTPException(409, detail=f"A sitemap named '{dup.name}' already exists")
     old = row.name
@@ -219,7 +205,7 @@ async def rename_sitemap(
         request, principal, "sitemap.renamed",
         target=f"sitemap/{row.id}", detail={"from": old, "to": row.name},
     )
-    cams = (await db.execute(select(Camera))).scalars().all()
+    cams = await camera_store.every(db)
     pins = await _ha_pins(db, [row.id])
     return _meta(row, _map_counts(cams).get(row.id, (0, 0)), pins.get(row.id))
 
@@ -244,7 +230,7 @@ async def set_calibration(
         "sitemap.georeferenced" if points else "sitemap.calibration_cleared",
         target=f"sitemap/{row.id}", detail={"points": len(points)},
     )
-    cams = (await db.execute(select(Camera))).scalars().all()
+    cams = await camera_store.every(db)
     pins = await _ha_pins(db, [row.id])
     return _meta(row, _map_counts(cams).get(row.id, (0, 0)), pins.get(row.id))
 
@@ -268,26 +254,18 @@ async def set_ha_devices(
     # never make (migration 029 replaced it with a real foreign key).
     ids_by_slug: dict[str, int] = {}
     if placements:
-        found = (await db.execute(
-            select(Peripheral.slug, Peripheral.id)
-            .where(Peripheral.slug.in_([p["id"] for p in placements]))
-        )).all()
+        found = await sitemap_store.peripheral_ids(db, [p["id"] for p in placements])
         ids_by_slug = {slug: pid for slug, pid in found}
         missing = [p["id"] for p in placements if p["id"] not in ids_by_slug]
         if missing:
             raise HTTPException(
                 422, detail=f"Unknown peripheral(s): {', '.join(sorted(missing))}",
             )
-    before = (await db.execute(
-        select(func.count()).select_from(SitemapHaPlacement)
-        .where(SitemapHaPlacement.sitemap_id == sitemap_id)
-    )).scalar_one()
+    before = await sitemap_store.ha_pin_count(db, sitemap_id)
     # Replace wholesale in one transaction — the endpoint's contract is the
     # full list, so a partial apply would leave the plan in a state no client
     # asked for.
-    await db.execute(
-        delete(SitemapHaPlacement).where(SitemapHaPlacement.sitemap_id == sitemap_id)
-    )
+    await sitemap_store.clear_ha_pins(db, sitemap_id)
     for p in placements:
         db.add(SitemapHaPlacement(
             sitemap_id=sitemap_id, peripheral_id=ids_by_slug[p["id"]],
@@ -301,7 +279,7 @@ async def set_ha_devices(
         target=f"sitemap/{row.id}",
         detail={"placed": len(placements), "was": int(before)},
     )
-    cams = (await db.execute(select(Camera))).scalars().all()
+    cams = await camera_store.every(db)
     pins = await _ha_pins(db, [row.id])
     return _meta(row, _map_counts(cams).get(row.id, (0, 0)), pins.get(row.id))
 
@@ -316,7 +294,7 @@ async def delete_sitemap(
     row = await _get_or_404(db, sitemap_id)
     # Sweep placement refs in the same transaction as the delete so no camera
     # is left pointing at a ghost map.
-    cams = (await db.execute(select(Camera))).scalars().all()
+    cams = await camera_store.every(db)
     unplaced = 0
     for c in cams:
         meta = c.camera_metadata or {}
@@ -327,10 +305,7 @@ async def delete_sitemap(
             unplaced += 1
     # HA pins need no sweep — sitemap_ha_placements cascades on the FK
     # (migration 029). Counted first only so the response can report it.
-    pins = (await db.execute(
-        select(func.count()).select_from(SitemapHaPlacement)
-        .where(SitemapHaPlacement.sitemap_id == sitemap_id)
-    )).scalar_one()
+    pins = await sitemap_store.ha_pin_count(db, sitemap_id)
     name = row.name
     await db.delete(row)
     await db.commit()

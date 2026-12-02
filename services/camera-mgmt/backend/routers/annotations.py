@@ -30,18 +30,24 @@ from typing import Annotated, Optional
 import structlog
 from fastapi import (APIRouter, Depends, File, Form, HTTPException, Query,
                      Request, Response, UploadFile, status)
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_db
-from ..models import (Annotation, AnnotationExportBody,
-                      AnnotationResponse, AnnotationUpdateBody, LabelClass)
+from ..models import (
+    Annotation,
+    AnnotationExportBody,
+    AnnotationResponse,
+    AnnotationUpdateBody,
+)
 from ..security import Principal
 from ..services import audit as audit_svc
-from ..services import annotation_export, nvr_client, qa_sink, s3_upload
+from backend.services import nvr_client, s3_upload
+from backend.services.quality import qa_sink
 from ..services import policy as policy_svc
 from ..services.policy import require_capability
+from ..services.annotations import annotation_export, annotation_queries
+from backend.services.quality import quality_review
 
 log = structlog.get_logger(__name__)
 
@@ -73,7 +79,7 @@ async def create_annotation(
     principal: Principal = Depends(_DRAW),
     db: AsyncSession = Depends(get_db),
 ):
-    cls = await db.get(LabelClass, class_key)
+    cls = await annotation_queries.label_class(db, class_key)
     if cls is None or not cls.active:
         raise HTTPException(
             422,
@@ -119,10 +125,21 @@ async def create_annotation(
     # A sink that is off, or configured so incompletely that nothing could
     # arrive, is silent: drawing a box must behave identically on the
     # overwhelming majority of appliances that have no QA sink at all.
-    sink = await qa_sink.get_config(db)
-    published = qa_sink.is_publishable(sink)
-    if published:
-        await qa_sink.enqueue(db, row, sink)
+    #
+    # With quality review switched on, a box drawn on playback goes to the
+    # Quality page INSTEAD, in this same transaction; approving it there is
+    # what queues it (services/quality_review.decide). A box drawn into a
+    # dataset keeps the direct path.
+    quality = await quality_review.get_config(db)
+    held_for_review = quality_review.wants_annotation(quality, row)
+    published = False
+    if held_for_review:
+        quality_review.enroll_annotation(db, row, quality)
+    else:
+        sink = await qa_sink.get_config(db)
+        published = qa_sink.is_publishable(sink)
+        if published:
+            await qa_sink.enqueue(db, row, sink)
 
     try:
         await db.commit()
@@ -145,7 +162,8 @@ async def create_annotation(
                                    # capture, and a reader reconstructing what
                                    # happened to it should not have to join two
                                    # audit entries to find out.
-                                   "queued_for_qa": published})
+                                   "queued_for_qa": published,
+                                   "held_for_review": held_for_review})
     return AnnotationResponse.from_row(row)
 
 
@@ -153,7 +171,7 @@ async def create_annotation(
 async def delete_annotation(annotation_id: uuid.UUID, request: Request,
                             principal: Principal = Depends(_MANAGE),
                             db: AsyncSession = Depends(get_db)):
-    row = await db.get(Annotation, annotation_id)
+    row = await annotation_queries.get(db, annotation_id)
     if row is None:
         raise HTTPException(404, "No such annotation")
     # File first, row second — the same rule as create, and sharper here:
@@ -195,7 +213,7 @@ async def update_annotation(annotation_id: uuid.UUID,
     `annotations_without_expiry`, and somebody has to answer for that number —
     so it additionally requires `data_collection`.
     """
-    row = await db.get(Annotation, annotation_id)
+    row = await annotation_queries.get(db, annotation_id)
     if row is None:
         raise HTTPException(404, "No such annotation")
 
@@ -207,7 +225,7 @@ async def update_annotation(annotation_id: uuid.UUID,
     actions: list[str] = []
 
     if "class_key" in changes and changes["class_key"] is not None:
-        cls = await db.get(LabelClass, changes["class_key"])
+        cls = await annotation_queries.label_class(db, changes["class_key"])
         if cls is None or not cls.active:
             raise HTTPException(
                 422,
@@ -217,6 +235,9 @@ async def update_annotation(annotation_id: uuid.UUID,
         detail["to_class"] = cls.key
         row.class_key = cls.key
         actions.append("annotation.relabelled")
+        # A reviewer with this label open is now looking at the old class;
+        # bumping the revision turns their decision into a conflict.
+        await quality_review.bump_revision(db, row.id, label=cls.key)
 
     if "keep" in changes and changes["keep"] is not None:
         await policy_svc.require(principal, "data_collection")
@@ -265,15 +286,9 @@ async def annotation_stats(principal: Principal = Depends(_MANAGE),
     is the case that FK decision exists to protect. Counting the annotations
     themselves is the only answer that matches what a filter would return.
     """
-    by_class_rows = await db.execute(
-        select(Annotation.class_key, func.count())
-        .group_by(Annotation.class_key))
-    by_class = {key: n for key, n in by_class_rows.all()}
-    by_camera_rows = await db.execute(
-        select(Annotation.camera_slug, func.count())
-        .group_by(Annotation.camera_slug)
-        .order_by(Annotation.camera_slug))
-    by_camera = {slug: n for slug, n in by_camera_rows.all()}
+    by_class_rows, by_camera_rows = await annotation_queries.facets(db)
+    by_class = {key: n for key, n in by_class_rows}
+    by_camera = {slug: n for slug, n in by_camera_rows}
     return {"by_class": by_class, "by_camera": by_camera,
             "total": sum(by_class.values())}
 
@@ -293,24 +308,9 @@ async def list_annotations(
     principal: Principal = Depends(_MANAGE),
     db: AsyncSession = Depends(get_db),
 ):
-    where = []
-    if camera:
-        where.append(Annotation.camera_slug == camera)
-    if class_key:
-        where.append(Annotation.class_key == class_key)
-    if dataset_id is not None:
-        where.append(Annotation.dataset_id == dataset_id)
-    if from_:
-        where.append(Annotation.captured_at >= from_)
-    if to:
-        where.append(Annotation.captured_at <= to)
-
-    total = await db.scalar(
-        select(func.count()).select_from(Annotation).where(*where))
-    rows = (await db.execute(
-        select(Annotation).where(*where)
-        .order_by(Annotation.captured_at.desc())
-        .limit(limit).offset(offset))).scalars().all()
+    total, rows = await annotation_queries.search(
+        db, camera=camera, class_key=class_key, dataset_id=dataset_id,
+        from_=from_, to=to, limit=limit, offset=offset)
     return {"annotations": [AnnotationResponse.from_row(r) for r in rows],
             "total": total or 0}
 
@@ -324,7 +324,7 @@ async def annotation_image(annotation_id: uuid.UUID,
     Gated on `playback_search` rather than `data_collection`: it is the frame
     the operator just drew on, and a save they cannot look at reads as lost.
     """
-    row = await db.get(Annotation, annotation_id)
+    row = await annotation_queries.get(db, annotation_id)
     if row is None:
         raise HTTPException(404, "No such annotation")
     blob = await nvr_client.fetch_annotation_image(annotation_id.hex)

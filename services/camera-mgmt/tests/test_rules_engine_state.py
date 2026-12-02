@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from conftest import StubRedis  # noqa: E402
 
-from backend.services import rules_engine  # noqa: E402
+from backend.services.rules import rules_engine  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 

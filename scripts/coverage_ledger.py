@@ -20,6 +20,9 @@ Counting rules, kept deliberately crude and therefore stable:
                 comment-only lines are excluded — a docstring-heavy file should
                 not read as well-covered.
   test lines    the same measure over the tests directory only.
+  test files    files counted for test lines (conftest and helpers included).
+                Shown so a suite that is one or two files is visible beside
+                its ratio; a count of files is not a measure of coverage.
   tests         `def test_*` for pytest, `it(`/`test(` for vitest and Playwright.
                 Parametrised cases count once, as written, because the number is
                 a measure of intent rather than of executions.
@@ -43,7 +46,8 @@ DOC = ROOT / "TESTING.md"
 # Services in the order they appear in compose, not ranked — sorting is done at
 # render time so the table can be read as a league without the source lying
 # about priority.
-SERVICES = ["analytics", "smartsearch", "frames", "camera-mgmt", "nvr", "motion"]
+SERVICES = ["analytics", "smartsearch", "frames", "camera-mgmt", "nvr", "motion",
+            "mqtt-modbus", "device-gateway"]
 
 SRC_EXT = {".py", ".ts", ".tsx"}
 SKIP_DIRS = {
@@ -146,6 +150,7 @@ def collect() -> dict:
             "test_lines": total_tst,
             "ratio": round(total_tst / total_src, 3) if total_src else 0.0,
             "tests": sum(r["tests"] for r in rows),
+            "test_files": sum(r["test_files"] for r in rows),
             "grand_total": sum(r["tests"] for r in rows)
             + extras["repo_structural"]
             + extras["e2e_journeys"],
@@ -155,18 +160,18 @@ def collect() -> dict:
 
 def render(data: dict) -> str:
     lines = [
-        "| Service | Src lines | Test lines | Ratio | Tests |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        "| Service | Src lines | Test lines | Ratio | Test files | Tests |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for r in data["rows"]:
         lines.append(
             f"| {r['name']} | {r['src_lines']:,} | {r['test_lines']:,} "
-            f"| {r['ratio']:.3f} | {r['tests']} |"
+            f"| {r['ratio']:.3f} | {r['test_files']} | {r['tests']} |"
         )
     t = data["total"]
     lines.append(
         f"| **total** | **{t['src_lines']:,}** | **{t['test_lines']:,}** "
-        f"| **{t['ratio']:.3f}** | **{t['tests']}** |"
+        f"| **{t['ratio']:.3f}** | **{t['test_files']}** | **{t['tests']}** |"
     )
     x = data["extras"]
     lines.append("")

@@ -31,8 +31,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.config import Settings, settings  # noqa: E402
 from backend.models import AnalyticsConfigBody  # noqa: E402
-from backend.routers import cameras as cam_router  # noqa: E402
-from backend.services import ai_events, analytics_client, deepstream_client  # noqa: E402
+from backend.routers import camera_analytics as cam_router  # noqa: E402
+from backend.services.events import ai_events
+from backend.services.analytics import analytics_client, deepstream_client  # noqa: E402
 
 ZONE = {"kind": "zone", "name": "Zone 1", "color": "#4fd1c5",
         "points": [[0.1, 0.2], [0.9, 0.2], [0.5, 0.9]]}
@@ -74,9 +75,10 @@ class _DB:
 def wired(monkeypatch):
     """The save handler with its camera, audit and response stubbed; the
     analytics push captured; DeepStream wired to FAIL the test if reached."""
+    # Recording on: activities need it (services/recording_guard.py).
     cam = SimpleNamespace(id=uuid.uuid4(), slug="gate-a1b2", enabled=True,
                           search_indexing=False, search_domains=["person"],
-                          analytics_config={})
+                          analytics_config={}, recording=True)
     pushed = []
 
     async def get_cam(camera_id, db):

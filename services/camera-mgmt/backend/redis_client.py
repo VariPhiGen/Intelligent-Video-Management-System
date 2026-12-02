@@ -204,10 +204,13 @@ async def delete_stream_keys(slug: str) -> None:
         f"stream:restamp:{slug}",
         f"stream:hls_fail:{slug}",
         # PTZ control lease + in-flight continuous-move marker (see
-        # services/ptz_control.py). A deleted camera must not leave a lease
+        # services/ptz/ptz_control.py). A deleted camera must not leave a lease
         # behind that a re-added camera of the same slug would inherit.
         f"ptz:lock:{slug}",
         f"ptz:cmd:{slug}",
+        # The last zoom the camera reported (routers/ptz.ptz_status): a re-added
+        # camera of the same slug is another lens.
+        f"ptz:lastzoom:{slug}",
     ]
     if keys:
         await r.delete(*keys)

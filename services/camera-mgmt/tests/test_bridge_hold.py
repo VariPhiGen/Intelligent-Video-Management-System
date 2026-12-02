@@ -181,7 +181,7 @@ class TestTheAction:
                                 until="zone_empty", then="off").until == "zone_empty"
 
     def _dispatch(self, monkeypatch, reading):
-        from backend.services import rules_engine
+        from backend.services.rules import rules_engine
         calls = []
 
         class FakeBridge:

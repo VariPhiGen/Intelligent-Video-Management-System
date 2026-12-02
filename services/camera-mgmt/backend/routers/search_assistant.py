@@ -45,7 +45,7 @@ async def create(body: CreateConversation, request: Request, db: AsyncSession = 
         cameras = await search._registered(db)
         activities = await service.catalog(db) if 'search_events' in allowed else {}
         suggestions = []
-        from ..services.ai_events import configured_activities
+        from backend.services.events.ai_events import configured_activities
         for camera in cameras:
             for activity in configured_activities(camera):
                 if activity in activities:

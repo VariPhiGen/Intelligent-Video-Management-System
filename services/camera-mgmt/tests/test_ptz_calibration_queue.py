@@ -146,6 +146,24 @@ def test_a_camera_someone_is_steering_goes_to_the_end_once_then_is_skipped(world
     assert world.ran == [world.cams[ids[1]].slug, busy]          # retried at the end and done
 
 
+def test_a_camera_taken_between_the_look_and_the_hold_is_skipped_not_fatal(world, monkeypatch):
+    # The lease looked free, then an operator took it before the queue could: losing that race is "someone is
+    # steering it" like any other — it must not end the runner and strand the cameras queued behind it.
+    ids = list(world.cams)
+    raced = world.cams[ids[0]].slug
+
+    async def hold(slug):
+        if slug == raced:
+            raise ptz_router.ptz_control.Preempted("ramesh")
+    monkeypatch.setattr(ptz_router, "_hold", hold)
+    _enqueue(world, ids)
+    asyncio.run(ptz_router._queue_runner())
+    assert world.ran == [world.cams[i].slug for i in ids[1:]]
+    st = _state(world, raced)
+    assert st["state"] == "failed" and "ramesh" in st["error"]
+    assert ptz_router._QUEUE_LOCK not in world.redis.kv
+
+
 def test_a_second_runner_does_not_start_while_one_is_working(world):
     world.redis.kv[ptz_router._QUEUE_LOCK] = "1"
     _enqueue(world, list(world.cams))

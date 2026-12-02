@@ -1,0 +1,11 @@
+# Release notes that `gh release create <tag> --generate-notes` writes from the
+# pull requests merged since the previous release. Dependabot's bumps are kept,
+# but grouped last, so the changes people made are what a reader sees first.
+changelog:
+  categories:
+    - title: Changes
+      labels: ["*"]
+      exclude:
+        labels: [dependencies]
+    - title: Dependency updates
+      labels: [dependencies]

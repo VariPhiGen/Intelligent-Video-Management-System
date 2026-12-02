@@ -24,19 +24,23 @@ from fastapi import (
     APIRouter, Depends, File, Form, HTTPException, Query, Request, Response,
     UploadFile,
 )
-from sqlalchemy import select
 
 from ..config import settings
 from ..db import AsyncSessionLocal, get_db
 from ..models import (
-    Camera, Dataset, DatasetCreateBody, DatasetExportBody, DatasetResponse,
-    DatasetUpdateBody, PtzPreset, dataset_interval_seconds,
+    Dataset,
+    DatasetCreateBody,
+    DatasetExportBody,
+    DatasetResponse,
+    DatasetUpdateBody,
+    dataset_interval_seconds,
 )
 from ..security import Principal
 from ..services import audit as audit_svc
-from ..services import (
-    analytics_client, dataset_build, labelstudio_client, nvr_client, ptz_dataset, s3_upload,
-)
+from backend.services.analytics import analytics_client
+from backend.services import labelstudio_client, nvr_client, s3_upload
+from backend.services.ptz import ptz_dataset
+from ..services.datasets import dataset_build, dataset_store
 from ..services.policy import require_capability
 
 log = structlog.get_logger(__name__)
@@ -112,7 +116,7 @@ async def _reap_if_stale(db, row: Dataset) -> Dataset:
 
 
 async def _get_or_404(db, dataset_id: int) -> Dataset:
-    row = await db.get(Dataset, dataset_id)
+    row = await dataset_store.get(db, dataset_id)
     if row is None:
         raise HTTPException(404, f"Dataset {dataset_id} not found")
     return await _reap_if_stale(db, row)
@@ -147,9 +151,7 @@ def _frame_path(row: Dataset, filename: str) -> Path:
 @router.get("")
 async def list_datasets(db=Depends(get_db),
                         principal: Principal = Depends(_COLLECT)) -> list[DatasetResponse]:
-    rows = (await db.execute(
-        select(Dataset).order_by(Dataset.created_at.desc())
-    )).scalars().all()
+    rows = await dataset_store.newest_first(db)
     for row in rows:
         await _reap_if_stale(db, row)
     return [DatasetResponse.from_row(r) for r in rows]
@@ -162,10 +164,10 @@ async def _check_presets(db, camera_slug: str, preset_ids: list) -> list[str]:
     ids = [str(x).strip() for x in (preset_ids or []) if str(x).strip()]
     if not ids:
         return []
-    cam = (await db.execute(select(Camera).where(Camera.slug == camera_slug))).scalar_one_or_none()
+    cam = await dataset_store.camera(db, camera_slug)
     if cam is None or not cam.ptz_capable:
         raise HTTPException(422, "Only a PTZ camera can sample at presets.")
-    known = {str(p.id) for p in (await db.execute(select(PtzPreset).where(PtzPreset.camera_id == cam.id))).scalars().all()}
+    known = {str(p.id) for p in await dataset_store.presets(db, cam.id)}
     unknown = [i for i in ids if i not in known]
     if unknown:
         raise HTTPException(422, f"{len(unknown)} of the chosen presets aren't presets of {camera_slug} (deleted?). "
@@ -242,8 +244,7 @@ async def upload_model(request: Request, file: UploadFile = File(...),
 @router.delete("/models/{model_id}", status_code=204)
 async def delete_model(model_id: str, request: Request, db=Depends(get_db),
                        principal: Principal = Depends(_COLLECT)) -> Response:
-    in_use = (await db.execute(
-        select(Dataset.id).where(Dataset.model_id == model_id).limit(1))).first()
+    in_use = await dataset_store.model_in_use(db, model_id)
     if in_use:
         raise HTTPException(409, "A dataset uses this model; delete or change it first.")
     try:
@@ -349,11 +350,10 @@ async def ptz_time(
     "picture" (confirmed views) or "position" (footage from before the view history)."""
     if window_start >= window_end:
         raise HTTPException(422, "window_start must be earlier than window_end")
-    cam = (await db.execute(select(Camera).where(Camera.slug == camera_slug))).scalar_one_or_none()
+    cam = await dataset_store.camera(db, camera_slug)
     if cam is None or not cam.ptz_capable:
         return {"ptz": False, "presets": [], "source": ""}
-    presets = (await db.execute(select(PtzPreset).where(PtzPreset.camera_id == cam.id)
-                                .order_by(PtzPreset.sort_order, PtzPreset.name))).scalars().all()
+    presets = await dataset_store.presets(db, cam.id, ordered=True)
     spans, source = await ptz_dataset.load_intervals(db, cam.id, window_start, window_end, {str(p.id) for p in presets})
     seen = {a["preset_id"]: a for a in ptz_dataset.per_preset(spans)}
     return {"ptz": True, "source": source,
@@ -490,7 +490,7 @@ async def _run_collection(dataset_id: int) -> None:
     write. This is the single easiest way to get backgrounding wrong.
     """
     async with AsyncSessionLocal() as db:
-        row = await db.get(Dataset, dataset_id)
+        row = await dataset_store.get(db, dataset_id)
         if row is None:
             return
         recipe = {
@@ -504,7 +504,7 @@ async def _run_collection(dataset_id: int) -> None:
         conf = row.min_confidence or 0.35
         # PTZ at chosen presets (phase 4): only the time the camera was at them, each frame named by its preset.
         if row.ptz_preset_ids:
-            cam = (await db.execute(select(Camera).where(Camera.slug == row.camera_slug))).scalar_one_or_none()
+            cam = await dataset_store.camera(db, row.camera_slug)
             spans, source = (await ptz_dataset.load_intervals(db, cam.id, row.window_start, row.window_end,
                                                               {str(x) for x in row.ptz_preset_ids})
                              if cam is not None else ([], ""))
@@ -571,7 +571,7 @@ async def _run_collection(dataset_id: int) -> None:
         return
 
     async with AsyncSessionLocal() as db:
-        row = await db.get(Dataset, dataset_id)
+        row = await dataset_store.get(db, dataset_id)
         if row is None:
             return
         row.status = "ready"
@@ -594,7 +594,7 @@ async def _finish_cancelled(dataset_id: int) -> None:
     invites someone to go hunting for a fault that does not exist. Whatever was
     collected before the stop is kept and stays listed."""
     async with AsyncSessionLocal() as db:
-        row = await db.get(Dataset, dataset_id)
+        row = await dataset_store.get(db, dataset_id)
         if row is None:
             return
         row.status = "cancelled"
@@ -606,7 +606,7 @@ async def _finish_cancelled(dataset_id: int) -> None:
 
 async def _finish_failed(dataset_id: int, message: str) -> None:
     async with AsyncSessionLocal() as db:
-        row = await db.get(Dataset, dataset_id)
+        row = await dataset_store.get(db, dataset_id)
         if row is None:
             return
         row.status = "failed"

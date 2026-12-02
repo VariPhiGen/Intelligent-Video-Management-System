@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # sync-brand.sh — propagate the brand logo to every consumer.
 #
-# The MASTER logos live in  frontend-react/src/assets/  — two theme variants:
+# The active Variphi image is variphi-mark.svg, shared by both themes.
+# The original MASTER logos remain in  frontend-react/src/assets/  — two theme variants:
 #   logo-light.(svg|png)   shown in light mode  (light square, accent mark)
 #   logo-dark.(svg|png)    shown in dark mode   (dark square, accent mark)
 # The React app references them directly; the Keycloak sign-in theme is a
@@ -11,7 +12,7 @@
 #   ./scripts/sync-brand.sh
 #
 # To switch formats (e.g. SVG → PNG): drop logo-light.png / logo-dark.png beside
-# the masters, update the url() extensions in styles/global.css (.brand-mark) and
+# the masters, update the url() extensions in styles/system.css (.brand-mark) and
 # the Keycloak vms.css (.v-logo), then run this again.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,7 +21,7 @@ DEST="$ROOT/deploy/keycloak/themes/vms/login/resources/img"
 mkdir -p "$DEST"
 
 copied=0
-for base in logo-light logo-dark; do
+for base in logo-light logo-dark variphi-mark; do
   for ext in svg png; do
     master="$SRC/$base.$ext"
     [ -f "$master" ] || continue

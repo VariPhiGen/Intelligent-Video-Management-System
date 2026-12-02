@@ -214,11 +214,14 @@ def test_camera_reports_warming_not_sampling_and_not_broken(rig):
 def test_health_snapshot_answers_during_a_warm_up(rig):
     """/health must not wait on the pool lock.
 
-    A warm-up holds that lock for the whole load, and the FIRST one on a new
-    deployment downloads the weights — minutes, not the 2.4 s a warm reload
+    A warm-up USED TO hold that lock for the whole load, and the FIRST one on a
+    new deployment downloads the weights — minutes, not the 2.4 s a warm reload
     costs. A snapshot that waited would hang /health for exactly as long and the
     container healthcheck (5 s timeout) would mark the service unhealthy for
-    doing what it was told. Seen on the appliance on the first run.
+    doing what it was told. Seen on the appliance on the first run. The load no
+    longer holds the pool lock (see the registry tests below), but the snapshot
+    stays lock-free: this test holds the lock itself, so it guards the snapshot
+    whatever any future holder of the lock does.
     """
     pool, engine = rig
     holding = threading.Event()
@@ -251,6 +254,121 @@ def test_health_snapshot_answers_during_a_warm_up(rig):
         release.set()
         models_mod.ModelPool._warm = real_warm
     wait_for(lambda: pool.ingest_state == READY, what="warm-up completes")
+
+
+# ── registry calls during a slow load ────────────────────────────────────────
+# THE CONSENT CASE. The first load on a new appliance downloads the encoder's
+# weights (66 s in the E2E stack). The pool lock used to be held across it, and
+# any registry call that moved the camera count across zero waited for the whole
+# download, and so did every later call for that camera, because the engine
+# holds the slug lock around it. camera-mgmt's 10 s push timed out, and an
+# operator who withdrew consent for `vehicles` had it honoured only when the
+# download finished. E2E J10 caught it; these pin it without a download.
+
+#: Far below camera-mgmt's 10 s push timeout, far above any lock handover.
+REGISTRY_CALL_BUDGET = 1.0
+
+
+@pytest.fixture
+def slow_load(monkeypatch):
+    """Make the encoder load block until the test releases it."""
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingEmbedder(FakeEmbedder):
+        def __init__(self, *a, **kw):
+            started.set()
+            release.wait(timeout=30)
+            super().__init__(*a, **kw)
+
+    import index.embedder
+    monkeypatch.setattr(index.embedder, "ClipEmbedder", BlockingEmbedder)
+    try:
+        yield started, release
+    finally:
+        release.set()
+
+
+def within_budget(fn, what):
+    """Run `fn` on a thread; fail if it is still running after the budget."""
+    out, errors = [], []
+
+    def run():
+        try:
+            out.append(fn())
+        except Exception as exc:                                   # noqa: BLE001
+            errors.append(exc)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout=REGISTRY_CALL_BUDGET)
+    assert not t.is_alive(), f"{what} waited behind the model load"
+    assert not errors, f"{what} raised {errors[0]!r}"
+    return out[0]
+
+
+def test_registry_calls_do_not_wait_for_a_warm_up(rig, slow_load):
+    pool, engine = rig
+    started, release = slow_load
+    engine.add_camera("cam-a", "rtsp://relay/cam-a", ("person", "vehicles"))
+    assert started.wait(timeout=5), "the warm-up never began loading"
+
+    # The operator withdraws consent for vehicles. Visible at once.
+    within_budget(lambda: engine.upsert_camera(
+        "cam-a", "rtsp://relay/cam-a", ("person",)), "a domain change")
+    assert [c["domains"] for c in engine.snapshot()] == [["person"]]
+
+    # Last camera out, first camera back in: both cross zero, both call the
+    # pool, both used to hang.
+    within_budget(lambda: engine.remove_camera("cam-a"), "removing the last camera")
+    assert engine.snapshot() == []
+    within_budget(lambda: engine.add_camera("cam-a", "rtsp://relay/cam-a", ("person",)),
+                  "re-adding the first camera")
+    assert pool.ingest_state == WARMING
+
+    release.set()
+    wait_for(lambda: pool.ingest_state == READY, what="warm-up completes")
+    wait_for(lambda: pool.pipeline is not None
+             and pool.pipeline.domains.get("cam-a") == ("person",),
+             what="the narrowed set reaches the pipeline")
+    assert FakeEmbedder.loads == 1
+
+
+def test_a_warm_up_whose_cameras_all_left_does_not_attach(rig, slow_load):
+    pool, engine = rig
+    started, release = slow_load
+    engine.add_camera("cam-a", "rtsp://relay/cam-a")
+    assert started.wait(timeout=5), "the warm-up never began loading"
+    within_budget(lambda: engine.remove_camera("cam-a"), "removing the last camera")
+
+    release.set()
+    wait_for(lambda: pool.ingest_state == IDLE, what="the warm-up stands down")
+    assert pool.pipeline is None, "ingest attached with no camera registered"
+
+    # The encoder it loaded is kept for the reaper to release, so a camera that
+    # comes back does not pay for the download twice.
+    engine.add_camera("cam-a", "rtsp://relay/cam-a")
+    wait_for(lambda: pool.ingest_state == READY, what="the camera's return warms")
+    assert FakeEmbedder.loads == 1
+
+
+def test_a_search_during_a_warm_up_does_not_load_a_second_encoder(rig, slow_load):
+    """The one guarantee the pool lock bought by being held across the load,
+    and which the load lock now has to keep alone."""
+    pool, engine = rig
+    started, release = slow_load
+    engine.add_camera("cam-a", "rtsp://relay/cam-a")
+    assert started.wait(timeout=5), "the warm-up never began loading"
+
+    got = []
+    searcher = threading.Thread(target=lambda: got.append(pool.acquire_embedder()),
+                                daemon=True)
+    searcher.start()
+    release.set()
+    searcher.join(timeout=5)
+    wait_for(lambda: pool.ingest_state == READY, what="warm-up completes")
+    assert got and got[0] is not None, "the search got no encoder"
+    assert FakeEmbedder.loads == 1, "two threads each loaded an encoder"
 
 
 def test_last_camera_releases_after_the_timeout(rig):

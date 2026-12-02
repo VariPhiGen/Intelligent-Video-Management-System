@@ -22,7 +22,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from analytics.activities import ACTIVITY_CLASSES, ActivitySpec, FrameContext, TrackedObject  # noqa: E402
-from analytics.activities.Heatmap_overlay import DEFINITION, HeatmapOverlayActivity  # noqa: E402
+from analytics.activities.heatmap_overlay import DEFINITION, HeatmapOverlayActivity  # noqa: E402
 from analytics.heatmap_runtime import (ACTIVE, CLOSED, FROZEN, HeatmapRuntime,  # noqa: E402
                                        HeatmapSettings, install)
 

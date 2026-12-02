@@ -138,6 +138,20 @@ class ModelPool:
         # Re-entrant: _spawn_loader is reached both from want_ingest and from
         # the reaper's retry path, and both already hold it.
         self._lock = threading.RLock()
+        #: Serialises ENCODER LOADS, and only those. Never held with the pool
+        #: lock held; the order is load lock -> pool lock, never the reverse.
+        #:
+        #: The pool lock used to be held across the load itself, and the FIRST
+        #: load on a new appliance downloads the weights: 66 s in the E2E stack.
+        #: `want_ingest` needs the pool lock, and the engine calls it while
+        #: holding the camera's slug lock, so every registry call that moved the
+        #: camera count across zero hung for the whole download, and so did
+        #: every later call for that camera. camera-mgmt's 10 s push timed out,
+        #: and an operator who withdrew consent for a domain had it honoured only
+        #: when the download finished (J10). A separate lock keeps the guarantee
+        #: the old one bought, one copy of the encoder, without making cheap
+        #: state changes wait behind an expensive load.
+        self._load_lock = threading.Lock()
         self._detector = None
         self._embedder = None
         self._plates = None
@@ -145,7 +159,7 @@ class ModelPool:
         #: at boot: a deployment with no face cameras must not pay 37 MB of
         #: SFace to answer person searches, and a deployment with them pays it
         #: once. Ingest never touches this — analytics embeds faces off the raw
-        #: frame, see index/faces.py.
+        #: frame, see index/face_search.py.
         self._faces = None
         self._faces_tried = False
         #: ITS OWN CLOCK, not the ingest one. The CLIP encoder stays resident
@@ -298,7 +312,7 @@ class ModelPool:
         # OFF THE LOCK. Loading SFace reads 37 MB from the models volume, and
         # holding the pool lock across that would stall /health for the whole
         # read — the exact defect snapshot() was made lock-free to avoid.
-        from .faces import build as build_faces
+        from .face_search import build as build_faces
         encoder = build_faces(self._cfg.faces)
         with self._lock:
             self._faces = encoder
@@ -388,39 +402,57 @@ class ModelPool:
                 return self._embedder
             if self._embed_state == UNAVAILABLE:
                 return None
-            return self._load_embedder()
+        return self._load_embedder()
 
     # ── loading ──────────────────────────────────────────────────────────────
     def _load_embedder(self):
-        """Caller holds the lock. Held deliberately across the ~1.7 s load: two
-        threads waiting is correct, two copies of the model is not."""
-        self._embed_state = WARMING
-        try:
-            from .embedder import ClipEmbedder
-            m = self._cfg.models
-            emb = ClipEmbedder(m.clip_model, m.clip_pretrained, m.device,
-                               m.embed_batch_size)
-        except Exception as exc:                                   # noqa: BLE001
-            self._embed_state = FAILED
-            self._embed_error = f"{type(exc).__name__}: {exc}"
-            log.error("encoder failed to load: %s", self._embed_error)
-            return None
-        if emb.dim != EMBED_DIM:
-            # Permanent. Vectors of another width are not comparable with what
-            # is already stored, so retrying only produces a wrong answer later.
-            self._embed_state = UNAVAILABLE
-            self._embed_error = (
-                f"model produces {emb.dim}-dim vectors but the schema is "
-                f"vector({EMBED_DIM}). Changing the model is a re-index, not a "
-                f"migration; see migrations/001_init.sql."
-            )
-            log.error("encoder UNAVAILABLE — %s", self._embed_error)
-            return None
-        self._embedder = emb
-        self._embed_state = READY
-        self._embed_error = None
-        self._record_backend(emb)
-        return emb
+        """The encoder, loading it if no other thread already has. None means it
+        cannot be had. Caller must NOT hold the pool lock.
+
+        Serialised by the load lock: two threads waiting is correct, two copies
+        of the model is not. The pool lock is taken only to read and publish
+        state, never across the load, so registry calls and /health carry on
+        while the weights download. See `_load_lock`.
+        """
+        with self._load_lock:
+            with self._lock:
+                # Re-checked under the load lock: the thread that held it
+                # before us may have just loaded the encoder, or found it can
+                # never load.
+                if self._embedder is not None:
+                    return self._embedder
+                if self._embed_state == UNAVAILABLE:
+                    return None
+                self._embed_state = WARMING
+            try:
+                from .embedder import ClipEmbedder
+                m = self._cfg.models
+                emb = ClipEmbedder(m.clip_model, m.clip_pretrained, m.device,
+                                   m.embed_batch_size)
+            except Exception as exc:                               # noqa: BLE001
+                with self._lock:
+                    self._embed_state = FAILED
+                    self._embed_error = f"{type(exc).__name__}: {exc}"
+                log.error("encoder failed to load: %s", self._embed_error)
+                return None
+            with self._lock:
+                if emb.dim != EMBED_DIM:
+                    # Permanent. Vectors of another width are not comparable
+                    # with what is already stored, so retrying only produces a
+                    # wrong answer later.
+                    self._embed_state = UNAVAILABLE
+                    self._embed_error = (
+                        f"model produces {emb.dim}-dim vectors but the schema is "
+                        f"vector({EMBED_DIM}). Changing the model is a re-index, "
+                        f"not a migration; see migrations/001_init.sql."
+                    )
+                    log.error("encoder UNAVAILABLE — %s", self._embed_error)
+                    return None
+                self._embedder = emb
+                self._embed_state = READY
+                self._embed_error = None
+                self._record_backend(emb)
+                return emb
 
     def _record_backend(self, model) -> None:
         """Note what a freshly loaded model is running on.
@@ -451,6 +483,12 @@ class ModelPool:
         self._loader.start()
 
     def _warm(self) -> None:
+        """The warm-up thread. THE POOL LOCK IS NOT HELD ACROSS THE LOAD; see
+        `_load_lock` for the incident. It is taken three times, briefly: to
+        check anyone still wants ingest, to record a failure, and to publish
+        the pipeline. Cameras can therefore come and go while the weights
+        download, so the publish re-checks `_wanted` rather than trusting the
+        answer from before the load."""
         started = time.monotonic()
         pipeline: Optional[IngestPipeline] = None
         with self._lock:
@@ -458,32 +496,28 @@ class ModelPool:
                 # Every camera went away while this thread was starting. Fall
                 # back to idle rather than loading weights nobody asked for.
                 self._ingest_state = IDLE
+                self._loader_done()
                 return
-            try:
-                embedder = self._embedder or self._load_embedder()
-                if embedder is None:
-                    raise RuntimeError(self._embed_error or "encoder unavailable")
+        try:
+            embedder = self._load_embedder()
+            if embedder is None:
+                raise RuntimeError(self._embed_error or "encoder unavailable")
 
-                # NO DETECTOR AND NO PLATE READER. Both moved to the
-                # analytics service, which posts finished observations here.
-                # Loading them would export an OpenVINO artifact, hold a plate
-                # localiser and an OCR model resident, and never run any of
-                # them once.
-                #
-                # plates_available is answered from that service now, not from
-                # a reader in this process — see the property below.
+            # NO DETECTOR AND NO PLATE READER. Both moved to the analytics
+            # service, which posts finished observations here. Loading them
+            # would export an OpenVINO artifact, hold a plate localiser and an
+            # OCR model resident, and never run any of them once.
+            #
+            # plates_available is answered from that service now, not from a
+            # reader in this process — see the property below.
 
-                # No detector, no plate reader, no queue and no worker: this
-                # pipeline is reached from POST /observations on the request
-                # thread, so there is nothing to schedule.
-                pipeline = IngestPipeline(self._cfg, embedder, self._store,
-                                          self._writer)
-                self._pipeline = pipeline
-                self._ingest_state = READY
-                self._ingest_error = None
-                self._fail_count = 0
-                self._warmups += 1
-            except Exception as exc:                               # noqa: BLE001
+            # No detector, no plate reader, no queue and no worker: this
+            # pipeline is reached from POST /observations on the request
+            # thread, so there is nothing to schedule.
+            pipeline = IngestPipeline(self._cfg, embedder, self._store,
+                                      self._writer)
+        except Exception as exc:                                   # noqa: BLE001
+            with self._lock:
                 self._detector = None
                 self._plates = None
                 self._ingest_error = f"{type(exc).__name__}: {exc}"
@@ -497,10 +531,46 @@ class ModelPool:
                     self._ingest_state = FAILED
                     log.error("ingest warm-up failed (attempt %d, retry in %.0fs): %s",
                               self._fail_count, delay, self._ingest_error)
+                self._loader_done()
+            return
+        with self._lock:
+            if not self._wanted:
+                # Every camera was removed during the load. Do not attach
+                # ingest nobody wants. The encoder stays: it answers searches
+                # too, and the reaper releases it on its usual timer. A camera
+                # that comes back finds it loaded and warms in no time.
+                self._ingest_state = IDLE
+                self._loader_done()
+                log.info("ingest models loaded in %.1fs, but no camera is "
+                         "registered any more; not attaching",
+                         time.monotonic() - started)
                 return
+            if self._embedder is None:
+                # The reaper released the pool's reference during a load that
+                # outlasted the idle timeout. The pipeline holds this copy
+                # anyway, so keep the pool on the same one rather than letting
+                # the next search load a second.
+                self._embedder = embedder
+                self._embed_state = READY
+            self._pipeline = pipeline
+            self._ingest_state = READY
+            self._ingest_error = None
+            self._fail_count = 0
+            self._warmups += 1
+            self._loader_done()
         # Outside the lock: the engine starts capture threads from here.
         log.info("ingest models ready in %.1fs", time.monotonic() - started)
         self._notify()
+
+    def _loader_done(self) -> None:
+        """Caller holds the lock. Called by the warm-up thread as it decides its
+        outcome. Clearing the handle there, rather than relying on
+        `is_alive()`, matters now that cameras come and go mid-load: a camera
+        registered in the instant between this thread setting IDLE and actually
+        exiting would otherwise see a live loader, spawn nothing, and wait for
+        a warm-up that never comes."""
+        if self._loader is threading.current_thread():
+            self._loader = None
 
     # ── releasing ────────────────────────────────────────────────────────────
     def _detach_ingest(self) -> Optional[IngestPipeline]:

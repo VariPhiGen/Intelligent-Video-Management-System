@@ -44,12 +44,10 @@ from xml.sax.saxutils import quoteattr
 import structlog
 from fastapi import (APIRouter, Depends, HTTPException, Request, Response,
                      status)
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
 from ..models import (
-    Annotation,
     LabelClass,
     LabelClassCreateBody,
     LabelClassResponse,
@@ -58,6 +56,7 @@ from ..models import (
 from ..security import Principal, get_principal, require_role
 from ..services import audit as audit_svc
 from ..services import policy as policy_svc
+from ..services import label_class_store
 
 log = structlog.get_logger(__name__)
 
@@ -88,19 +87,14 @@ async def _taxonomy_reader(request: Request) -> Principal:
 
 
 async def _counts(db: AsyncSession) -> dict[str, int]:
-    rows = await db.execute(
-        select(Annotation.class_key, func.count())
-        .group_by(Annotation.class_key))
-    return {key: n for key, n in rows.all()}
+    return dict(await label_class_store.usage_counts(db))
 
 
 @router.get("", response_model=list[LabelClassResponse])
 async def list_classes(db: AsyncSession = Depends(get_db),
                        principal: Principal = Depends(_taxonomy_reader)):
     counts = await _counts(db)
-    rows = (await db.execute(
-        select(LabelClass).order_by(LabelClass.sort_order, LabelClass.key))
-    ).scalars().all()
+    rows = await label_class_store.all_ordered(db)
     return [LabelClassResponse.from_row(r, counts.get(r.key, 0)) for r in rows]
 
 
@@ -109,7 +103,7 @@ async def list_classes(db: AsyncSession = Depends(get_db),
 async def create_class(body: LabelClassCreateBody, request: Request = None,
                        principal: Principal = Depends(_ADMIN),
                        db: AsyncSession = Depends(get_db)):
-    if await db.get(LabelClass, body.key):
+    if await label_class_store.get(db, body.key):
         raise HTTPException(409, f"A class with key '{body.key}' already exists")
     # `active` is set here rather than left to the column default. The
     # response is built from this in-memory row, and a client-side default only
@@ -129,7 +123,7 @@ async def update_class(key: str, body: LabelClassUpdateBody,
                        request: Request = None,
                        principal: Principal = Depends(_ADMIN),
                        db: AsyncSession = Depends(get_db)):
-    row = await db.get(LabelClass, key)
+    row = await label_class_store.get(db, key)
     if row is None:
         raise HTTPException(404, f"No class with key '{key}'")
     changes = body.model_dump(exclude_unset=True)
@@ -151,12 +145,10 @@ async def update_class(key: str, body: LabelClassUpdateBody,
 async def delete_class(key: str, request: Request = None,
                        principal: Principal = Depends(_ADMIN),
                        db: AsyncSession = Depends(get_db)):
-    row = await db.get(LabelClass, key)
+    row = await label_class_store.get(db, key)
     if row is None:
         raise HTTPException(404, f"No class with key '{key}'")
-    used = await db.scalar(
-        select(func.count()).select_from(Annotation)
-        .where(Annotation.class_key == key))
+    used = await label_class_store.usage(db, key)
     if used:
         raise HTTPException(
             409,
@@ -177,9 +169,7 @@ async def label_config(db: AsyncSession = Depends(get_db),
     through quoteattr because this XML is parsed by somebody else's tool, and a
     config that does not parse is a support ticket rather than a feature.
     """
-    rows = (await db.execute(
-        select(LabelClass).where(LabelClass.active.is_(True))
-        .order_by(LabelClass.sort_order, LabelClass.key))).scalars().all()
+    rows = await label_class_store.active_ordered(db)
     labels = "\n    ".join(
         f"<Label value={quoteattr(r.key)} background={quoteattr(r.color)}/>"
         for r in rows)

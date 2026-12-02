@@ -19,7 +19,11 @@ NOTIFY_KINDS = CHAT_KINDS + ('email',)
 #: How long an event stays worth delivering, by kind, unless the destination
 #: sets max_age_s. Email is read later than chat; SFTP is an evidence export
 #: and keeps the longest the API allows.
-DEFAULT_MAX_AGE = {'telegram': 120, 'slack': 120, 'email': 3600, 'sftp': 604800}
+DEFAULT_MAX_AGE = {'telegram': 120, 'slack': 120, 'email': 3600, 'sftp': 604800, 'labelstudio': 604800}
+#: Quality review decisions (services/quality/quality_outputs.py). Their routes come
+#: from the Quality review settings, not subscriptions, and they stay out of
+#: the pull feed: the feed is the site's event stream, not reviewers' verdicts.
+QUALITY_TYPES = ('quality.approved', 'quality.rejected')
 #: A queued notice the recipient has not been sent yet. `pending` is included so
 #: a deferred "online" counts as what they will be told.
 _TOLD = ('sent', 'sending', 'retrying', 'pending')
@@ -142,6 +146,7 @@ async def route_once(db, *, now, limit=200):
                 deadline_at=deadline, next_attempt_at=send_at, last_error=error,
             ).on_conflict_do_nothing(index_elements=['outbox_seq', 'destination_id']))
         row.routed_at = now
-        row.feed_seq = (await db.execute(text("SELECT nextval('event_outbox_feed_seq')"))).scalar()
+        if row.type not in QUALITY_TYPES:
+            row.feed_seq = (await db.execute(text("SELECT nextval('event_outbox_feed_seq')"))).scalar()
     await db.commit()
     return len(rows)

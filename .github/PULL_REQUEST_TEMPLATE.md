@@ -22,6 +22,12 @@ Fixes #
 - [ ] Tests pass in the areas that have them; new logic that can fail has a
       test for its failure mode
 - [ ] `npm run typecheck` is clean (frontend changes)
+- [ ] "How it was tested" lists skipped checks as skipped, with the reason —
+      a suite that ran nothing is not a pass (`scripts/verify.sh` says which)
+- [ ] The E2E journeys `scripts/verify.sh e2e-plan` names for this change pass,
+      or are listed as not run
+- [ ] No AI-assistant attribution in commits or this description (no
+      `Co-Authored-By:` for a tool, no "Generated with" footer)
 - [ ] No new binary files, no credentials or private addresses anywhere —
       including docstrings, examples, and attached logs
 - [ ] Anything vendored is declared in `vendored-licenses.tsv`

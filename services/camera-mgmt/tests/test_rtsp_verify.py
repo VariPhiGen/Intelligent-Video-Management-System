@@ -37,7 +37,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.services import rtsp_verify as rv  # noqa: E402
+from backend.services.discovery import rtsp_verify as rv  # noqa: E402
 
 PLAIN = "rtsp://admin:secret@10.0.0.5:554/Streaming/Channels/101"
 TLS = "rtsps://admin:secret@10.0.0.5:554/Streaming/Channels/101"

@@ -26,6 +26,20 @@ FROM ${MINIO_SOURCE} AS source
 # curl (the healthcheck calls /minio/health/live) and a shell to debug with.
 FROM debian:12-slim
 
+# Optional Debian mirror, for hosts where deb.debian.org is unusably slow (one
+# E2E host measured 21 KB/s there and 2.9 MB/s on mirrors.edge.kernel.org).
+# Empty, the default, leaves the base image's sources untouched. When set, only
+# the main archive moves. debian-security stays on deb.debian.org, because
+# general mirrors do not carry it. Example:
+#   APT_MIRROR=http://mirrors.edge.kernel.org/debian
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+      sed -i -E "s#https?://deb\.debian\.org/debian([[:space:]]|\$)#${APT_MIRROR}\1#" \
+        /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+      sed -i -E "s#https?://deb\.debian\.org/debian([[:space:]]|\$)#${APT_MIRROR}\1#" \
+        /etc/apt/sources.list 2>/dev/null; \
+    fi; true
+
 # ca-certificates: TLS trust store, for any outbound call MinIO makes.
 # curl: the healthcheck in docker-compose.yml calls /minio/health/live, and
 #       debian-slim ships neither curl nor a shell with /dev/tcp.

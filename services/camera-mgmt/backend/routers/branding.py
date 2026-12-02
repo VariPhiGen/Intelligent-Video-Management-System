@@ -17,12 +17,12 @@ from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
-from sqlalchemy import select
 
 from ..db import get_db
 from ..models import BRANDING_LOGO_MAX_BYTES, Branding, sniff_image_content_type
 from ..security import Principal, require_role
 from ..services import audit as audit_svc
+from ..services import branding_store
 
 router = APIRouter(prefix="/branding", tags=["branding"])
 
@@ -67,7 +67,7 @@ class BrandingBody(BaseModel):
 
 
 async def _row(db) -> Optional[Branding]:
-    return (await db.execute(select(Branding).where(Branding.id == 1))).scalars().first()
+    return await branding_store.row(db)
 
 
 def _ver(b: Optional[bytes]) -> Optional[str]:

@@ -19,14 +19,14 @@ from typing import Optional
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
-from ..models import Camera, CameraStage
+from ..models import Camera
 from ..security import get_principal
 from ..services import timeline
 from ..services.policy import require_capability
+from ..services import camera_store
 
 log = structlog.get_logger(__name__)
 
@@ -54,10 +54,7 @@ async def ingest_presence(
                    "(X-Internal-Key) only",
         )
     slugs = {s.sensor_id for s in body.segments}
-    cameras = (await db.execute(
-        select(Camera).where(Camera.slug.in_(slugs),
-                             Camera.stage == CameraStage.REGISTERED.value)
-    )).scalars().all()
+    cameras = await camera_store.registered_by_slugs(db, slugs)
     rows, rejected = timeline.prepare(body.segments, {c.slug: c for c in cameras},
                                       now=datetime.now(timezone.utc))
     counts = await timeline.record(db, rows)
@@ -77,10 +74,7 @@ def _kinds(raw: Optional[str], *, allow_empty: bool) -> list[str]:
 
 
 async def _camera(db: AsyncSession, slug: str) -> Camera:
-    cam = (await db.execute(
-        select(Camera).where(Camera.slug == slug,
-                             Camera.stage == CameraStage.REGISTERED.value)
-    )).scalars().first()
+    cam = await camera_store.registered_by_slug(db, slug)
     if cam is None:
         raise HTTPException(404, f"Camera '{slug}' not found")
     return cam

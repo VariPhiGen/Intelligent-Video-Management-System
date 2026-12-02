@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.models import Camera, CameraResponse  # noqa: E402
-from backend.services import analytics_client, frames_client  # noqa: E402
+from backend.services.analytics import analytics_client, frames_client  # noqa: E402
 
 
 def test_the_orm_column_defaults_to_not_indexed():

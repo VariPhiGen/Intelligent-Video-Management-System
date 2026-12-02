@@ -20,7 +20,7 @@ cv2 = pytest.importorskip("cv2")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.services import heatmap_chunks as hc  # noqa: E402
+from backend.services.heatmaps import heatmap_chunks as hc  # noqa: E402
 
 
 def npz(**arrays) -> bytes:

@@ -183,7 +183,13 @@ async def _purge_all_tracks(camera: str, request: Request, principal) -> Respons
                     media_type="application/json")
 
 
-@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+# One decorator per method: a single api_route() with several methods gives
+# every method the same generated OpenAPI operation ID, which FastAPI warns
+# about as a duplicate.
+@router.get("/{path:path}", operation_id="nvr_proxy_get")
+@router.post("/{path:path}", operation_id="nvr_proxy_post")
+@router.put("/{path:path}", operation_id="nvr_proxy_put")
+@router.delete("/{path:path}", operation_id="nvr_proxy_delete")
 async def proxy(path: str, request: Request) -> Response:
     principal = await get_principal(request)
     if request.method != "GET":

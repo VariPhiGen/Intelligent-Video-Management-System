@@ -23,12 +23,18 @@
  * Zoom-aware (2026-10-27): on a calibrated camera the pad shows the magnification
  * ("3.2×"), offers 1× / 2× / 4× … / Max, and divides pan/tilt speed by the
  * magnification — at 12× an undivided arrow throws the scene off-screen before
- * anyone can let go (zoomedSpeed). Uncalibrated cameras keep plain +/−.
+ * anyone can let go (zoomedSpeed). Uncalibrated cameras keep plain +/−, and their
+ * chips are percent of the range (Wide … Tele).
+ *
+ * The zoom scale is the camera's, not the pad's (usePtzState in lib/ptz.ts, 2026-10-29): a pad that mounts —
+ * another sub-tab, the live view — starts from what is already known instead of from nothing, which is what
+ * made a calibrated camera flash "Wide / 25% … Tele" before "1× / 2× / 4× / Max". Before the camera's very first
+ * answer on this page the chips are neutral placeholders: not knowing yet is not the same as uncalibrated.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  PtzDriver, can, magLabel, percentSteps, ptzApi, steerVector, zoomPercent, zoomRange, zoomedSpeed,
-  type Axis, type ZoomScale,
+  PtzDriver, can, magLabel, percentSteps, ptzApi, steerVector, usePtzState, zoomPercent, zoomRange, zoomedSpeed,
+  type Axis,
 } from '@/lib/ptz';
 import type { PtzCapabilities } from '@/lib/types';
 
@@ -58,36 +64,7 @@ const KEYS: Record<string, Axis> = {
   _: { zoom: -1 },
 };
 
-const ZOOM_POLL_MS = 3000;
 const DRAG_START_PX = 6;          // a press that wanders less than this is a plain press, not a steer
-
-/** The calibrated zoom scale, refreshed while the pad is on screen (one GetStatus per poll, skipped while the tab
- *  is hidden). `refresh` after a zoom move so the readout catches up without waiting for the next poll. */
-function useZoomScale(cameraId: string, enabled: boolean):
-    { scale: ZoomScale | null; zoomPos: number | null; refresh: () => void } {
-  const [scale, setScale] = useState<ZoomScale | null>(null);
-  const [zoomPos, setZoomPos] = useState<number | null>(null);
-  const aliveRef = useRef(true);
-  const load = useCallback(() => {
-    if (!enabled || document.hidden) return;
-    ptzApi.status(cameraId)
-      .then(r => {
-        if (!aliveRef.current) return;
-        setScale(r.zoom_scale ?? null);
-        setZoomPos(r.status?.zoom ?? null);
-      })
-      .catch(() => { /* advisory — the pad works without it */ });
-  }, [cameraId, enabled]);
-  useEffect(() => {
-    aliveRef.current = true;
-    setScale(null);
-    if (!enabled) return;
-    load();
-    const t = setInterval(load, ZOOM_POLL_MS);
-    return () => { aliveRef.current = false; clearInterval(t); };
-  }, [load, enabled]);
-  return { scale, zoomPos, refresh: load };
-}
 
 export function PtzPad({ cameraId, caps, speed, onError, compact }: {
   cameraId: string;
@@ -103,13 +80,14 @@ export function PtzPad({ cameraId, caps, speed, onError, compact }: {
   const panTilt = can(caps, 'continuous', 'pan_tilt');
   const zoom = can(caps, 'continuous', 'zoom');
   const zoomTo = can(caps, 'absolute', 'zoom');
-  const { scale, zoomPos, refresh } = useZoomScale(cameraId, zoom || zoomTo);
+  const { scale, zoomPos, loaded, refresh } = usePtzState(cameraId, zoom || zoomTo);
   const mag = scale?.mag ?? null;
   const range = zoomRange(caps);
   const pct = mag ? null : zoomPercent(zoomPos, range);
   // The chips: measured magnifications on a calibrated camera, else percent of the range — either way only when
-  // the camera can go straight to a zoom position.
-  const chips: { label: string; zoom: number; title: string; on: boolean }[] = !zoomTo ? []
+  // the camera can go straight to a zoom position, and only once the camera has said which kind it is.
+  const pending = zoomTo && !loaded;
+  const chips: { label: string; zoom: number; title: string; on: boolean }[] = !zoomTo || pending ? []
     : scale && scale.steps.length > 1
       ? scale.steps.map(st => {
           const est = st.mag > scale.measured_to * 1.05 ? '≈' : '';
@@ -254,17 +232,17 @@ export function PtzPad({ cameraId, caps, speed, onError, compact }: {
           </button>
         </div>
 
-        {(zoom || chips.length > 0) && (
+        {(zoom || chips.length > 0 || pending) && (
           <div className={`ptz-zoom${compact ? ' compact' : ''}`} role="group" aria-label="Zoom">
             {zoom && (
               <button type="button" className={`ptz-z${active === 'tele' ? ' on' : ''}`}
                       title="Zoom in (tele) — hold" aria-label="Zoom in" {...press('tele', { zoom: 1 })}>＋</button>
             )}
-            <span className={`ptz-z-label${mag || pct != null ? ' mag' : ''}`}
+            <span className={`ptz-z-label${mag || pct != null ? ' mag' : ''}`} data-testid="ptz-zoom-readout"
                   title={mag ? 'Magnification, measured by calibration'
                     : pct != null ? 'Percent of the zoom range (calibrate for real ×)' : undefined}>
               {mag ? `${scale && mag > scale.measured_to * 1.05 ? '≈' : ''}${magLabel(mag)}`
-                : pct != null ? `${pct}%` : 'ZOOM'}
+                : pct != null ? `${pct}%` : pending ? '…' : 'ZOOM'}
             </span>
             {zoom && (
               <button type="button" className={`ptz-z${active === 'wide' ? ' on' : ''}`}
@@ -274,6 +252,11 @@ export function PtzPad({ cameraId, caps, speed, onError, compact }: {
         )}
       </div>
 
+      {pending && (
+        <div className="ptz-zchips" aria-hidden="true" data-testid="ptz-zchips-pending">
+          {[0, 1, 2, 3].map(i => <span key={i} className="ptz-zchip ptz-zchip-skel" />)}
+        </div>
+      )}
       {chips.length > 0 && (
         <div className="ptz-zchips" role="group" aria-label="Zoom to">
           {chips.map(c => (

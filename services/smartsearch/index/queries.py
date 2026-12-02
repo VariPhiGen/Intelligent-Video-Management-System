@@ -23,13 +23,18 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import numpy as np
 
 from .embedder import ClipEmbedder
 from .plate_text import normalise as normalise_plate
 from .store import Store
+
+if TYPE_CHECKING:
+    # Annotation only (QueryService.__init__). models.py is the heavy module
+    # that loads the encoders, so it is not imported here at runtime.
+    from .models import ModelPool
 
 log = logging.getLogger("smartsearch.queries")
 

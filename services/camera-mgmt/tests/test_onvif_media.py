@@ -27,7 +27,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.services import onvif_media as om  # noqa: E402
+from backend.services.onvif import onvif_media as om  # noqa: E402
 from onvif_fixtures import (  # noqa: E402
     FakeMedia2Service,
     FakeVer10Media,
@@ -40,6 +40,32 @@ from onvif_fixtures import (  # noqa: E402
     ver10_profile,
     ver10_stub_encoder,
 )
+
+
+def test_vendored_schemas_load_without_network_after_package_move(monkeypatch):
+    """The source checkout must resolve schemas from backend/onvif_wsdl,
+    even though the protocol code now lives one directory deeper."""
+    import importlib
+    from types import SimpleNamespace
+    from xml.etree import ElementTree
+
+    from backend.services.onvif import onvif_wsdl_transport as schemas
+
+    def no_network(url):
+        raise AssertionError(f"vendored schema fell through to the network: {url}")
+
+    try:
+        with monkeypatch.context() as env:
+            env.delenv("ONVIF_WSDL_DIR", raising=False)
+            env.delenv("ONVIF_MEDIA2_WSDL", raising=False)
+            importlib.reload(schemas)
+            transport = schemas.install(SimpleNamespace(load=no_network))
+            for path in schemas._BY_PATH:
+                for scheme in ("http", "https"):
+                    ElementTree.fromstring(transport.load(f"{scheme}://www.onvif.org{path}"))
+    finally:
+        # Restore import-time configuration after the environment is restored.
+        importlib.reload(schemas)
 
 
 # ── The stub detector: the whole ver10-vs-Media2 decision rests on it ──────

@@ -39,7 +39,7 @@ frontend-react/public/vendor/fonts/plex-mono-600.woff2	IBM Plex Mono	2.5.0	SIL O
 # of MODIFIED specification texts from three rights holders whose licences are
 # notice-and-disclaimer grants written for specifications, not software — the
 # weakest available position, on the least necessary point. The localisation now
-# lives in backend/services/onvif_wsdl_transport.py, which maps the upstream URLs
+# lives in backend/services/onvif/onvif_wsdl_transport.py, which maps the upstream URLs
 # to these files inside zeep's Transport.load(). Code we own; documents we ship
 # unaltered.
 #

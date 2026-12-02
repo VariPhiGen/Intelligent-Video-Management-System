@@ -18,13 +18,18 @@ ui-only `peripherals` capability); writes need the grantable
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from ..db import get_db
 from ..models import (
-    BindingIn, BindingOut, CommandIn, Peripheral, PeripheralBinding,
-    PeripheralIn, PeripheralOut, PeripheralPatch, SitemapHaPlacement,
+    BindingIn,
+    BindingOut,
+    CommandIn,
+    Peripheral,
+    PeripheralBinding,
+    PeripheralIn,
+    PeripheralOut,
+    PeripheralPatch,
     generate_slug,
 )
 from ..security import Principal
@@ -32,6 +37,7 @@ from .. import crypto
 from ..services import audit as audit_svc
 from ..services.bridge import FollowUpOwed, get_bridge, unbind
 from ..services.policy import require_capability
+from ..services import peripheral_store
 
 router = APIRouter(prefix="/peripherals", tags=["peripherals"])
 
@@ -62,22 +68,17 @@ async def _bindings(db) -> dict:
     every device at once and a control that cannot be offered has to say so —
     and say WHY — without a round trip per card.
     """
-    rows = (await db.execute(select(PeripheralBinding))).scalars().all()
+    rows = await peripheral_store.all_bindings(db)
     return {b.peripheral_id: b for b in rows}
 
 
 async def _placement_counts(db) -> dict[int, int]:
-    rows = (await db.execute(
-        select(SitemapHaPlacement.peripheral_id, func.count())
-        .group_by(SitemapHaPlacement.peripheral_id)
-    )).all()
+    rows = await peripheral_store.placement_counts(db)
     return {pid: n for pid, n in rows}
 
 
 async def _get_or_404(db, slug: str) -> Peripheral:
-    row = (await db.execute(
-        select(Peripheral).where(Peripheral.slug == slug)
-    )).scalars().first()
+    row = await peripheral_store.by_slug(db, slug)
     if row is None:
         raise HTTPException(404, f"Peripheral '{slug}' not found")
     return row
@@ -86,19 +87,14 @@ async def _get_or_404(db, slug: str) -> Peripheral:
 async def _reject_duplicate_name(db, name: str, exclude_id: int | None = None) -> None:
     """Case-insensitive name pre-check for the friendly message; the unique
     index ix_peripherals_name_lower is the real guard (cameras.py pattern)."""
-    q = select(Peripheral).where(func.lower(Peripheral.name) == name.strip().lower())
-    if exclude_id is not None:
-        q = q.where(Peripheral.id != exclude_id)
-    dup = (await db.execute(q)).scalars().first()
+    dup = await peripheral_store.named(db, name, exclude_id)
     if dup:
         raise HTTPException(409, detail=f"A peripheral named '{dup.name}' already exists")
 
 
 @router.get("")
 async def list_peripherals(db=Depends(get_db)) -> list[PeripheralOut]:
-    rows = (await db.execute(
-        select(Peripheral).order_by(Peripheral.category.asc(), Peripheral.name.asc())
-    )).scalars().all()
+    rows = await peripheral_store.all_by_category(db)
     counts = await _placement_counts(db)
     bindings = await _bindings(db)
     return [_out(r, counts.get(r.id, 0),
@@ -179,10 +175,7 @@ async def delete_peripheral(
     """Deleting takes its map pins with it — that's the FK's ON DELETE CASCADE,
     not an application sweep, so it holds even for a direct SQL delete."""
     row = await _get_or_404(db, slug)
-    pins = (await db.execute(
-        select(func.count()).select_from(SitemapHaPlacement)
-        .where(SitemapHaPlacement.peripheral_id == row.id)
-    )).scalar_one()
+    pins = await peripheral_store.placement_count(db, row.id)
     name = row.name
     await db.delete(row)
     await db.commit()
@@ -219,10 +212,7 @@ async def put_binding(slug: str, body: BindingIn, request: Request,
     NOT cover operating the device, which is `peripheral_control` below."""
     row = await _get_or_404(db, slug)
     now = datetime.now(timezone.utc)
-    existing = (await db.execute(
-        select(PeripheralBinding)
-        .where(PeripheralBinding.peripheral_id == row.id)
-    )).scalars().first()
+    existing = await peripheral_store.binding_for(db, row.id)
 
     if existing is None:
         existing = PeripheralBinding(peripheral_id=row.id, created_at=now,

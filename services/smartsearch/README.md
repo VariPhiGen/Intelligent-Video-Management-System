@@ -46,7 +46,7 @@ scripts/purge_unrecorded.py          drop rows whose footage no longer exists
 
 Starts with **zero cameras**. `camera-mgmt` pushes them at runtime
 (`POST /cameras/{slug}?rtsp_url=...`) and re-asserts the set every
-`nvr_sync_interval` seconds from `backend/services/smartsearch_sync.py`. State
+`nvr_sync_interval` seconds from `backend/services/search/smartsearch_sync.py`. State
 is in-memory, so a restart here self-heals within one interval — the same
 lifecycle as the NVR and motion services.
 

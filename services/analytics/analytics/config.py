@@ -174,7 +174,7 @@ class FaceConfig:
     mostly cannot answer a query.
     """
     enabled: bool = True
-    #: WHICH embedder, by name, from analytics/faces.py's registry. Must match
+    #: WHICH embedder, by name, from analytics/face_embedding.py's registry. Must match
     #: the index's `faces.model`: the name travels with every observation and a
     #: mismatch is refused at the door, because two face models of the same
     #: width still share no vector space.
@@ -182,7 +182,7 @@ class FaceConfig:
     #: OpenCV zoo models in the shared models volume. Never committed.
     detector_weights: str = "/models/face_detection_yunet_2023mar.onnx"
     recogniser_weights: str = "/models/face_recognition_sface_2021dec.onnx"
-    #: YuNet confidence. See analytics/faces.py — at 0.6 most detections are the
+    #: YuNet confidence. See analytics/face_embedding.py — at 0.6 most detections are the
     #: back of a head; 36/36 sampled at 0.85 were real faces.
     score_threshold: float = 0.85
     #: Below this width SFace embeds an upscale of pixels never captured.
@@ -444,7 +444,7 @@ class AppConfig:
 
         # Face models. A deployment varies the paths (a mounted volume) and,
         # rarely, the threshold — which is the one number that decides what the
-        # feature means. See analytics/faces.py.
+        # feature means. See analytics/face_embedding.py.
         faces.detector_weights = os.environ.get("ANALYTICS_FACE_DETECTOR_WEIGHTS",
                                                 faces.detector_weights)
         faces.recogniser_weights = os.environ.get("ANALYTICS_FACE_WEIGHTS",

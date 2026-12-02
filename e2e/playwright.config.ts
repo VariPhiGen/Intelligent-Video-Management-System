@@ -22,9 +22,12 @@
  * than the product.
  */
 import { defineConfig, devices } from '@playwright/test';
-
-const API_PORT = process.env.E2E_API_PORT ?? '19091';
-const BASE_URL = process.env.E2E_BASE_URL ?? `http://localhost:${API_PORT}`;
+// ONE DEFINITION OF WHERE THE STACK IS. This file used to read its own
+// `E2E_API_PORT`, which nothing set, while support/env.ts, up.sh and the README
+// all use `API_PORT`. A second stack on 29091 therefore had its API calls go to
+// 29091 and its browser go to the FIRST stack on 19091: the page logged in
+// against the wrong Keycloak and timed out waiting for the right one.
+import { BASE_URL } from './support/env';
 
 export default defineConfig({
   testDir: './tests',

@@ -10,7 +10,7 @@ Why a gateway rather than the browser calling the index directly:
 * **Scope.** The index is shared with the analytics appliance and holds crops
   from cameras this VMS does not own or record. Filtering in the browser means
   shipping those hits to the client and merely not drawing them; here they never
-  leave the appliance. See ``services/search_scope.py`` for the rules.
+  leave the appliance. See ``services/search/search_scope.py`` for the rules.
 * **Authorisation.** ``smart_search`` is enforced here, so the capability is a
   real permission rather than a hidden nav item.
 * **Audit.** Searching people by appearance is exactly the action the trail
@@ -32,18 +32,18 @@ import httpx
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import Depends
 
 from ..db import get_db
-from ..models import Camera, CameraStage
+from ..models import Camera
 from ..security import get_principal
 from ..services import audit as audit_svc
 from ..services import policy as policy_svc
-from ..services import search_scope
-from ..services import smartsearch_client as index_client
-from ..services.smartsearch_client import SearchUnavailable, is_configured
+from backend.services.search import search_scope
+from backend.services.search import smartsearch_client as index_client
+from backend.services.search.smartsearch_client import SearchUnavailable, is_configured
+from ..services import camera_store
 
 log = structlog.get_logger(__name__)
 router = APIRouter(tags=["search"])
@@ -246,10 +246,7 @@ class VehiclesQuery(BaseModel):
 
 
 async def _registered(db: AsyncSession) -> list[Camera]:
-    rows = await db.execute(
-        select(Camera).where(Camera.stage == CameraStage.REGISTERED)
-    )
-    return list(rows.scalars().all())
+    return await camera_store.all_registered(db)
 
 
 def _camera_ref(cam: Camera) -> dict[str, Any]:

@@ -275,6 +275,20 @@ services:
       - ./deploy/mediamtx.yml:/mediamtx.yml:ro
     # Binds :8654 (RTSP), :8322 (RTSPS), :8988 (HLS), :8889 (WebRTC/WHEP),
     # :8189 (WebRTC ICE/UDP), :9987 (API), :9988 (metrics)
+    # Every camera stream passes through this container, and without a probe
+    # `docker ps` called it "Up" even when its API had stopped answering. The
+    # probe asks the control API (loopback only; deploy/mediamtx.yml grants
+    # loopback the `api` action without a password) and discards the reply,
+    # which is the global config. The image ships busybox wget, not curl.
+    # Dependents keep `service_started` on purpose: the api's MediaMTX sync
+    # loop re-adds paths after a restart, and a slow probe must not hold back
+    # nvr, motion or smartsearch (see the long-form note under smartsearch).
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "4", "-O", "/dev/null", "http://127.0.0.1:9987/v3/config/global/get"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # ── Keycloak DB bootstrap (one-shot, idempotent) ────────────────────────────
   keycloak_db_init:
@@ -327,6 +341,19 @@ services:
     volumes:
       - ./deploy/keycloak/realm-vms.json:/opt/keycloak/data/import/realm-vms.json:ro
       - ./deploy/keycloak/themes:/opt/keycloak/themes:ro
+    # KC_HEALTH_ENABLED above serves /health/ready on the management port, but
+    # nothing asked it, so `docker ps` showed "Up" through the minute Keycloak
+    # spends importing the realm and migrating its schema, while sign-ins
+    # failed. The image has no curl or wget, so the probe speaks HTTP over
+    # bash's /dev/tcp (Keycloak's own documented approach). The port must
+    # match KC_HTTP_MANAGEMENT_PORT; tests/test_compose_healthchecks.py checks.
+    # start_period covers a first boot's realm import and DB migration.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9005 && printf 'GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     depends_on:
       postgres:
         condition: service_healthy
@@ -384,6 +411,8 @@ services:
         VITE_BRAND_NAME: ${BRAND_NAME:-}
         VITE_BRAND_SITE: ${BRAND_SITE:-}
         VITE_SOURCE_URL: ${SOURCE_URL:-}
+        # Set by ./vms from `git describe --tags`; shown in System health.
+        VMS_VERSION: ${VMS_VERSION:-}
     container_name: vms_api
     restart: unless-stopped
     network_mode: host
@@ -420,6 +449,9 @@ services:
       # tunnel access where :8085 isn't forwarded. Empty = turnkey everywhere.
       OIDC_PUBLIC_HOSTS:       ${OIDC_PUBLIC_HOSTS:-}
       KEYCLOAK_PORT:           ${KEYCLOAK_PORT:-8085}
+      # Host port a plain-HTTP browser uses for live HLS (see config.py
+      # hls_public_port). Only changes where MediaMTX's :8988 is published elsewhere.
+      HLS_PUBLIC_PORT:         ${HLS_PUBLIC_PORT:-8988}
       OIDC_JWKS_URL:           ${OIDC_JWKS_URL:-http://127.0.0.1:8085/realms/vms/protocol/openid-connect/certs}
       OIDC_CLIENT_ID:          ${OIDC_CLIENT_ID:-vms-web}
       OIDC_AUDIENCE:           ${OIDC_AUDIENCE:-}
@@ -492,7 +524,7 @@ services:
       INTERNAL_API_KEY:        ${INTERNAL_API_KEY:-dev-internal-key-change-me}
       # ── DeepStream analytics pipeline (same appliance, HTTP) ──
       # Each camera's full config envelope is POSTed to the pipeline's control
-      # API (services/deepstream_client.py); the pipeline writes and owns its
+      # API (services/analytics/deepstream_client.py); the pipeline writes and owns its
       # own config files, so there is no shared directory to mount.
       # Loopback: both are host-networked. Authenticated with INTERNAL_API_KEY.
       # OFF: AI activities execute on the CPU Activity Engine in `analytics`.
@@ -714,10 +746,10 @@ services:
   # other's weights, and a future AI feature lands here without touching the
   # index.
   #
-  # PHASE A SHIPS IT WITH NO SINK. ANALYTICS_SINK_URL is empty, so it detects,
-  # tracks and decides, reports the counts on /health, and sends nothing
-  # anywhere. That is what makes it safe to run beside the pipeline it will
-  # eventually take over from.
+  # THE SINK IS ON BY DEFAULT. ANALYTICS_SINK_URL below points at Smart Search,
+  # because analytics is the only detector it has; see the comment there.
+  # Empty, it detects, tracks and decides, reports the counts on /health, and
+  # sends nothing anywhere.
   analytics:
     build:
       context: ./services/analytics
@@ -769,8 +801,8 @@ services:
       # the index never grows, and every service still reports healthy. That
       # is exactly what a clean install did.
       #
-      # If you deliberately switch Smart Search's own detector back on
-      # (SEARCH_FRAME_SOURCE=broker), clear this in the same change.
+      # Smart Search's own detector cannot be switched back on: it refuses to
+      # start with any SEARCH_FRAME_SOURCE but `none` (index/config.py).
       ANALYTICS_SINK_URL: ${ANALYTICS_SINK_URL:-http://127.0.0.1:8013}
       # HOW LONG THE WEIGHTS SURVIVE WITH NO CAMERA ASKING FOR DETECTION.
       # The detector and the plate reader are ingest-only: they load on the
@@ -925,7 +957,8 @@ services:
   # (Modbus RTU-over-TCP relay boards, multicast paging speakers). One URL per
   # device: POST switches it, GET is a read-only health check the bridge runs
   # every BRIDGE_VERIFY_INTERVAL_S and shows on the device wall. A new protocol
-  # is a new module here, not a VMS change. services/device-gateway/README.md.
+  # is a new module here, not a VMS change. The URL contract is in
+  # services/device-gateway/devgw/server.py.
   # SECURITY: no auth of its own; binds 127.0.0.1 and is reached only by the
   # api (host network) — nothing else on the LAN can switch a device through it.
   device-gateway:

@@ -1,0 +1,39 @@
+.aev-summary { padding: 16px 20px; border-block: 1px solid var(--border); background: var(--surface2); }
+.aev-summary-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.aev-summary-heading strong { font-size: 13px; }
+.aev-summary-heading .hint { margin-top: 4px; }
+.aev-summary-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(160px, 1.5fr); gap: 12px; }
+.aev-summary-metrics .stat { padding: 10px 12px; border: 1px solid var(--border2); border-radius: 7px; background: var(--surface); }
+.aev-summary-metrics .stat-label { color: var(--muted); font-size: 11px; }
+.aev-summary-metrics .stat-val { font-size: 23px; font-variant-numeric: tabular-nums; }
+.aev-summary-metrics .stat-val-text { font-size: 12px; line-height: 1.5; }
+.aev-summary-range { margin-block: 10px; }
+.aev-summary-charts { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(220px, 1fr); gap: 24px; }
+.aev-summary h3 { font-size: 12px; margin: 0 0 5px; }
+.aev-histogram-frame { display: flex; gap: 6px; margin-top: 12px; }
+.aev-histogram-scale { min-width: 22px; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; height: 150px; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.aev-histogram-scale span:first-child { transform: translateY(-50%); }
+.aev-histogram-scale span:last-child { transform: translateY(50%); }
+.aev-histogram { flex: 1; display: flex; gap: 3px; align-items: stretch; height: 150px; border-bottom: 1px solid var(--border2);
+  background: linear-gradient(to bottom, var(--border2) 1px, transparent 1px) 0 0 / 100% 50% repeat-y; }
+.aev-histogram-column { display: flex; align-items: flex-end; flex: 1 1 0; min-width: 0; height: 100%; border: 0; border-radius: 3px 3px 0 0; padding: 0; background: transparent; cursor: pointer; }
+.aev-histogram-column span { width: 100%; display: block; background: var(--accent); opacity: .65; border-radius: 3px 3px 0 0; }
+.aev-histogram-column.busiest span, .aev-busiest-key { background: var(--yellow); }
+.aev-histogram-column.selected span { opacity: 1; }
+.aev-busiest-key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; opacity: .85; }
+.aev-histogram-column:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.aev-histogram-axis { margin-left: 28px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 10px; padding-top: 6px; }
+.aev-histogram-detail { min-height: 30px; margin-top: 8px; font-size: 11px; color: var(--muted); }
+.aev-type-bars { max-height: 234px; overflow-y: auto; padding: 2px; }
+.aev-type-row { margin-top: 10px; }
+.aev-type-row > div:first-child { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; }
+.aev-type-row > div:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aev-type-track { height: 7px; border-radius: 4px; background: var(--surface); margin-block: 5px; overflow: hidden; }
+.aev-type-track span { display: block; height: 100%; border-radius: 4px; }
+.aev-type-row .hint { font-size: 10px; }
+.aev-camera-breakdown { margin-top: 10px; font-size: 12px; }
+.aev-camera-breakdown summary { cursor: pointer; padding-block: 7px; }
+.aev-camera-breakdown .table-wrap { max-height: 240px; overflow: auto; }
+.aev-summary-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; padding: 8px 0; }
+.aev-summary-empty { padding: 16px 0 6px; color: var(--muted); font-size: 12px; }
+@media (max-width: 760px) { .aev-summary-charts { grid-template-columns: minmax(0, 1fr); gap: 16px; } .aev-summary-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

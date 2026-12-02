@@ -24,7 +24,7 @@ function monthGrid(year: number, month: number): Date[] {
   return Array.from({ length: 42 }, (_, i) => new Date(year, month, 1 - lead + i));
 }
 
-export function HeatmapDateTimeField({ value, onChange, label, available, disabled = false }: {
+export function HeatmapDateTimeField({ value, onChange, label, available, disabled = false, defaultTime = '00:00', legend = true }: {
   /** `YYYY-MM-DDTHH:mm`. */
   value: string;
   onChange: (next: string) => void;
@@ -32,8 +32,12 @@ export function HeatmapDateTimeField({ value, onChange, label, available, disabl
   /** Local days with stored heat. Null while loading: nothing is greyed out yet. */
   available: Set<string> | null;
   disabled?: boolean;
+  /** Time used before one is typed, and when a day is picked with no time yet (e.g. "23:59" for an end time). */
+  defaultTime?: string;
+  /** Show the "heatmap stored / none" key under the calendar. */
+  legend?: boolean;
 }) {
-  const [date = '', time = '00:00'] = (value || '').split('T');
+  const [date = '', time = defaultTime] = (value || '').split('T');
   const [open, setOpen] = useState(false);
   const shown = date ? new Date(`${date}T00:00`) : new Date();
   const [view, setView] = useState({ y: shown.getFullYear(), m: shown.getMonth() });
@@ -73,7 +77,7 @@ export function HeatmapDateTimeField({ value, onChange, label, available, disabl
         {date ? new Date(`${date}T00:00`).toLocaleDateString() : 'Pick a day'}
       </button>
       <input type="time" aria-label={`${label} time`} value={time} disabled={disabled}
-             onChange={e => date && onChange(`${date}T${e.target.value || '00:00'}`)} />
+             onChange={e => date && onChange(`${date}T${e.target.value || defaultTime}`)} />
       {open && (
         <div className="hm-cal" role="dialog" aria-label={`${label}: pick a day`}>
           <div className="hm-cal-head">
@@ -93,18 +97,18 @@ export function HeatmapDateTimeField({ value, onChange, label, available, disabl
                 ok ? 'has-heat' : 'no-heat'].filter(Boolean).join(' ');
               return (
                 <button type="button" key={key} className={cls} disabled={!ok}
-                        aria-label={`${d.toLocaleDateString()}${ok ? '' : ', no heatmap'}`}
-                        title={ok ? undefined : 'No heatmap stored for this day'}
+                        aria-label={`${d.toLocaleDateString()}${ok ? '' : key > today ? ', in the future' : ', no heatmap'}`}
+                        title={ok ? undefined : key > today ? 'In the future' : 'No heatmap stored for this day'}
                         onClick={() => { onChange(`${key}T${time}`); setOpen(false); }}>
                   {d.getDate()}
                 </button>
               );
             })}
           </div>
-          <div className="hm-cal-key">
+          {legend && <div className="hm-cal-key">
             <span><i className="hm-cal-swatch has-heat" /> heatmap stored</span>
             <span><i className="hm-cal-swatch no-heat" /> none</span>
-          </div>
+          </div>}
         </div>
       )}
     </div>

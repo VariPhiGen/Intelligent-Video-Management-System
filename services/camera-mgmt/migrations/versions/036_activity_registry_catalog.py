@@ -9,7 +9,7 @@ could add a type by typing a name and invent its settings, and nothing tied
 either to code that runs. The CPU analytics service now publishes its activity
 registry (GET /activities): which activities exist, which can run, which zones
 each takes, and every setting's definition. camera-mgmt copies that into this
-table (services/activity_catalog.py), so the table becomes a synced record of
+table (services/analytics/activity_catalog.py), so the table becomes a synced record of
 the registry plus what an administrator still owns — label, colour, order.
 
 Five columns carry what the registry says:

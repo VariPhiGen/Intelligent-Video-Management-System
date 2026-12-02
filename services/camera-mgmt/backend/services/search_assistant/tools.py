@@ -7,7 +7,8 @@ from fastapi import HTTPException
 from starlette.requests import Request
 from ...models import AnalyticsEvent, Camera
 from ...config import settings
-from .. import ai_events, search_scope
+from backend.services.events import ai_events
+from backend.services.search import search_scope
 from ...routers import search
 
 EVENT_TOOLS = {'count_events', 'search_events', 'describe_setup'}

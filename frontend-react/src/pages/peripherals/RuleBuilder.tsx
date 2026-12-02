@@ -412,7 +412,7 @@ export function RuleBuilder({ data }: { data: ReturnType<typeof usePeripherals> 
                   What this column says is whether it can act. */}
               <span className={`badge ${r.mode === 'armed' ? 'badge-amber' : 'badge-gray'}`}
                     title={r.mode === 'armed'
-                      ? 'This rule may act on a device. No bridge exists yet, so it records what it would have done.'
+                      ? 'This rule may act on a device. If the device has no bridge binding, it records why nothing was switched.'
                       : 'Raises alerts and records what it would have done. Moves nothing.'}>
                 <span className="badge-dot" />{modeLabel(r.mode)}
               </span>

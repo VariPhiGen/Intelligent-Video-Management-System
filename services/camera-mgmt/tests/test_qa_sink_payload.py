@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend.models import Annotation, QaPublishOutbox, QaSinkConfig
-from backend.services import qa_sink
+from backend.services.quality import qa_sink
 
 CAPTURED = datetime(2026, 10, 15, 9, 21, 4, tzinfo=timezone.utc)
 ANNOTATION_ID = uuid.UUID("3f2504e0-4f89-11d3-9a0c-0305e82c3301")

@@ -1,10 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { HashRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from '@/lib/auth';
 import { ToastProvider } from '@/components/Toast';
 import { AppErrorBoundary } from '@/components/AppErrorBoundary';
-import { Shell } from '@/layout/Shell';
+import { HomeRedirect, Shell } from '@/layout/Shell';
 import { CamerasPage } from '@/pages/cameras/CamerasPage';
 import { PtzPage } from '@/pages/cameras/PtzPage';
 import { WizardPage } from '@/pages/wizard/WizardPage';
@@ -18,6 +18,7 @@ import { SmartSearchPage } from '@/pages/smartsearch/SmartSearchPage';
 import { MapPage } from '@/pages/map/MapPage';
 import { DataCollectionPage } from '@/pages/datacollection/DataCollectionPage';
 import { TimelapsePage } from '@/pages/timelapse/TimelapsePage';
+import { QualityPage } from '@/pages/quality/QualityPage';
 import { extensionRoutes } from '@/extensions';
 import '@/styles/global.css';
 import '@/styles/motion.css';
@@ -35,9 +36,10 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <HashRouter>
           <Routes>
             <Route element={<Shell />}>
-              {/* Land on Live — every default role has live view; Cameras is
-                  Supervisor/Admin-gated so it's a poor universal home. */}
-              <Route path="/" element={<Navigate to="/live" replace />} />
+              {/* Land on the first feature the role opens: Live View for every
+                  default role, but a custom role denied it must not start each
+                  session on a locked page. See homePath in Shell.tsx. */}
+              <Route path="/" element={<HomeRedirect />} />
               <Route path="/cameras" element={<CamerasPage />} />
               <Route path="/cameras/add" element={<WizardPage />} />
               <Route path="/cameras/config" element={<ConfigPage />} />
@@ -51,12 +53,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               <Route path="/peripherals" element={<PeripheralsPage />} />
               <Route path="/ai" element={<AnalyticsOverviewPage />} />
               <Route path="/data-collection" element={<DataCollectionPage />} />
+              <Route path="/quality" element={<QualityPage />} />
               {/* Routes contributed by optional extensions, if any are present.
                   Before the catch-all, or they would never match. */}
               {extensionRoutes.map(r => (
                 <Route key={r.path} path={r.path} element={r.element} />
               ))}
-              <Route path="*" element={<Navigate to="/live" replace />} />
+              <Route path="*" element={<HomeRedirect />} />
             </Route>
           </Routes>
         </HashRouter>

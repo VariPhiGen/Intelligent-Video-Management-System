@@ -4,7 +4,7 @@ DETERMINISTIC AND SHARED. Each service replays these to check its own copy of
 the motion algorithm still produces what the original implementations did, so
 all three must generate byte-identical frames. They do not import each other —
 separate Docker build contexts — so this file is synced by
-scripts/sync_motion.py alongside the algorithm and the fixture.
+scripts/sync_shared.py alongside the algorithm and the fixture.
 
 The fixture records a sha256 over these frames. If numpy ever changes what its
 seeded generator emits, the golden tests fail saying the INPUTS changed rather

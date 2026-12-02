@@ -18,10 +18,10 @@ DISARMING STOPS ACTUATION, NEVER EVIDENCE. Alerts keep being raised while the
 engine is disarmed — the detections still happened, and suppressing them would
 corrupt the false-positive denominator the resolution column exists to compute.
 
-P1 MOVES NOTHING PHYSICAL. There is no bridge, so an armed rule with a
-peripheral action records `no_bridge` and calls no driver. Arming is still a
-real authority worth gating and auditing now, because the day the bridge lands
-these rows are already live.
+ARMING IS PHYSICAL AUTHORITY. An armed rule's peripheral action goes through
+the bridge (services/bridge), which switches the device when it has a binding
+and a configured driver, and otherwise records why it did not (`no_binding`,
+`driver_not_configured`, ...). That is why arming is gated and audited.
 """
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from ..db import get_db
@@ -39,8 +38,9 @@ from ..models import (
 )
 from ..security import Principal
 from ..services import audit as audit_svc
-from ..services import rules_engine
+from backend.services.rules import rules_engine
 from ..services.policy import require_capability
+from backend.services.rules import rule_store
 
 router = APIRouter(prefix="/rules", tags=["rules"])
 
@@ -67,7 +67,7 @@ def _out(row: AlertRule) -> AlertRuleOut:
 
 
 async def _get_or_404(db, rule_id: uuid.UUID) -> AlertRule:
-    row = await db.get(AlertRule, rule_id)
+    row = await rule_store.get(db, rule_id)
     if row is None:
         raise HTTPException(404, f"Rule '{rule_id}' not found")
     return row
@@ -79,19 +79,14 @@ async def _reject_duplicate_name(db, name: str,
     ix_alert_rules_name_lower is the real guard — this is the cameras.py
     pattern, and the IntegrityError handler below is what makes it safe under
     a race."""
-    q = select(AlertRule).where(func.lower(AlertRule.name) == name.strip().lower())
-    if exclude is not None:
-        q = q.where(AlertRule.id != exclude)
-    dup = (await db.execute(q)).scalars().first()
+    dup = await rule_store.named(db, name, exclude)
     if dup is not None:
         raise HTTPException(409, detail=f"A rule named '{dup.name}' already exists")
 
 
 @router.get("")
 async def list_rules(db=Depends(get_db)) -> list[AlertRuleOut]:
-    rows = (await db.execute(
-        select(AlertRule).order_by(AlertRule.name.asc())
-    )).scalars().all()
+    rows = await rule_store.all_by_name(db)
     return [_out(r) for r in rows]
 
 

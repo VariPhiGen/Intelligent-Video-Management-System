@@ -10,9 +10,13 @@
 # additive, so a service that behaves differently under E2E is visible as a line
 # in one small file rather than a flag buried in the real one.
 #
-# PROJECT NAME IS THE ISOLATION. `-p vms-e2e` gives this stack its own
-# containers, network and volumes; a developer's own stack (default project
-# name) is untouched, and `down.sh -v` cannot reach it.
+# PROJECT NAME IS THE ISOLATION. `-p vms-e2e` (or E2E_PROJECT) gives this stack
+# its own containers, network and volumes. A developer's own stack, or a live
+# VMS on the same host, is untouched, and `down.sh -v` cannot reach it. The
+# overlay drops the product's fixed `vms_*` container names, so container names
+# are <project>-<service>-1 and never collide. Only three host ports are
+# published (API_PORT, KEYCLOAK_PORT, HLS_PUBLIC_PORT). All three can be
+# overridden from the shell, and they are checked before anything starts.
 #
 # READINESS IS A CONDITION, NEVER A SLEEP. The script waits for each service to
 # answer, with a deadline, and prints what it is waiting for. A fixed sleep here
@@ -37,18 +41,72 @@ compose() {
     "$@"
 }
 
-# Read a value out of the env file so the script and the stack cannot disagree
-# about which port to poll.
-env_val() { sed -n "s/^${1}=//p" "${ENV_FILE}" | head -1; }
+# Resolve a value the way compose does: the shell first, then the env file. The
+# script, the stack and the tests (support/env.ts uses the same order) therefore
+# cannot disagree about a port.
+env_val() {
+  local v="${!1:-}"
+  if [ -n "${v}" ]; then printf '%s\n' "${v}"; return; fi
+  sed -n "s/^${1}=//p" "${ENV_FILE}" | head -1
+}
 
 API_PORT="$(env_val API_PORT)"
 KEYCLOAK_PORT="$(env_val KEYCLOAK_PORT)"
+HLS_PUBLIC_PORT="$(env_val HLS_PUBLIC_PORT)"
+# Exported so compose sees the same values when they came from the shell. The
+# issuer is the `iss` the browser's token carries, so it must name the Keycloak
+# port actually published. Unless the caller pinned it, it follows KEYCLOAK_PORT.
+export E2E_PROJECT="${PROJECT}" API_PORT KEYCLOAK_PORT HLS_PUBLIC_PORT
 
-echo "▸ project=${PROJECT}  api=:${API_PORT}  keycloak=:${KEYCLOAK_PORT}"
+# The stack's network must sit inside 172.16.0.0/12, the range the relay's
+# config trusts. See e2e/scripts/pick-subnet.sh for why, and for the failure
+# that taught it. A caller can pin one with E2E_SUBNET. Otherwise pick a /24
+# no Docker network and no host route already uses. This project's own
+# network, if a previous run left one, is removed by the fresh start below, so
+# it is not counted as in use.
+if [ -z "${E2E_SUBNET:-}" ]; then
+  E2E_SUBNET="$(
+    {
+      for net in $(docker network ls -q); do
+        proj="$(docker network inspect -f '{{index .Labels "com.docker.compose.project"}}' "${net}" 2>/dev/null || true)"
+        [ "${proj}" = "${PROJECT}" ] && continue
+        docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{"\n"}}{{end}}' "${net}" 2>/dev/null || true
+      done
+      if command -v ip >/dev/null 2>&1; then ip -4 route show 2>/dev/null | awk '{print $1}'; fi
+    } | "${HERE}/pick-subnet.sh"
+  )" || exit 1
+fi
+export E2E_SUBNET
+export OIDC_ISSUER="${OIDC_ISSUER:-http://localhost:${KEYCLOAK_PORT}/realms/vms}"
+
+echo "▸ project=${PROJECT}  api=:${API_PORT}  keycloak=:${KEYCLOAK_PORT}  hls=:${HLS_PUBLIC_PORT}  subnet=${E2E_SUBNET}"
 
 if [ "${E2E_FRESH:-1}" = "1" ]; then
   echo "▸ removing any previous E2E stack and its volumes"
-  compose down -v --remove-orphans >/dev/null 2>&1 || true
+  # down.sh honours E2E_KEEP_MODELS, so a warm model cache survives a fresh start.
+  "${HERE}/down.sh" -v >/dev/null 2>&1 || true
+fi
+
+# ── Host ports must be free ────────────────────────────────────────────────
+# Checked BEFORE a 20-minute build, and only after this project's own previous
+# stack has been removed, so a port held here belongs to someone else: a live
+# VMS, another E2E stack, an unrelated service. That process is never stopped.
+# The run fails and names the variable to move. A connect() probe through
+# bash's /dev/tcp works the same on Linux and macOS and needs no ss/lsof.
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+if [ -z "$(compose ps -q 2>/dev/null)" ]; then
+  busy=""
+  for var in API_PORT KEYCLOAK_PORT HLS_PUBLIC_PORT; do
+    port="${!var}"
+    if port_in_use "${port}"; then busy="${busy} ${var}=${port}"; fi
+  done
+  if [ -n "${busy}" ]; then
+    echo "✗ host port(s) already in use:${busy}" >&2
+    echo "  Something else on this machine is listening there. It is not ours to stop." >&2
+    echo "  Pick free ports from the shell, for example:" >&2
+    echo "    API_PORT=29091 KEYCLOAK_PORT=29085 HLS_PUBLIC_PORT=29988 E2E_PROJECT=vms-e2e-b $0" >&2
+    exit 1
+  fi
 fi
 
 # THE PRODUCT IMAGES ARE BUILT TOO, AND LEAVING THEM OUT MADE GREEN MEAN
@@ -66,7 +124,7 @@ if [ "${E2E_BUILD:-1}" = "1" ]; then
   compose build
 else
   echo "▸ building fixture images only (E2E_BUILD=0)"
-  compose build rtsp-cam-1 rtsp-cam-2 onvif-sim
+  compose build rtsp-cam-1 rtsp-cam-2 onvif-sim webhook-sink
 fi
 
 echo "▸ starting the stack"
@@ -95,10 +153,23 @@ wait_for "api /health"         180 http_ok "http://localhost:${API_PORT}/health"
 wait_for "api serves the SPA"   60 http_ok "http://localhost:${API_PORT}/"
 wait_for "auth config is oidc"  60 bash -c \
   "curl -fsS --max-time 4 http://localhost:${API_PORT}/api/auth/config | grep -q '\"mode\":\"oidc\"'"
-wait_for "onvif simulator"      60 bash -c \
-  "docker exec ${PROJECT}-onvif-sim-1 python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080').read()\" 2>/dev/null || docker exec vms-e2e-onvif-sim python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080').read()\""
-wait_for "mediamtx control api"        120 bash -c \
-  "docker exec vms-e2e-onvif-sim python3 -c \"import urllib.request;urllib.request.urlopen('http://mediamtx:9987/v3/paths/list').read()\""
+# Live HLS is only right if the api reports the port that is actually
+# published. A mismatch (or an api image built before hls_port existed) would
+# leave every live tile empty, with no other symptom until J5.
+wait_for "auth config hls_port=${HLS_PUBLIC_PORT}" 60 bash -c \
+  "curl -fsS --max-time 4 http://localhost:${API_PORT}/api/auth/config | grep -q '\"hls_port\":${HLS_PUBLIC_PORT}[,}]'"
+wait_for "live HLS published"   60 port_in_use "${HLS_PUBLIC_PORT}"
+
+# Containers are addressed as <project>-<service>-1, compose's own naming. The
+# overlay removes the product's fixed vms_* names (see its isolation block).
+ctr() { printf '%s-%s-1' "${PROJECT}" "$1"; }
+
+wait_for "onvif simulator"      60 \
+  docker exec "$(ctr onvif-sim)" python3 -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080').read()"
+wait_for "webhook receiver"     60 \
+  docker exec "$(ctr webhook-sink)" python3 -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080').read()"
+wait_for "mediamtx control api" 120 \
+  docker exec "$(ctr onvif-sim)" python3 -c "import urllib.request;urllib.request.urlopen('http://mediamtx:9987/v3/paths/list').read()"
 
 # THE CAMERAS ARE SERVERS, not publishers into the stack's relay. The product's
 # MediaMTX holds only paths the api created, so before any camera is onboarded
@@ -107,7 +178,7 @@ wait_for "mediamtx control api"        120 bash -c \
 # which is exactly what the api will later ask MediaMTX to pull from.
 for cam in rtsp-cam-1 rtsp-cam-2; do
   wait_for "camera ${cam} serving RTSP" 120 \
-    docker exec "vms-e2e-${cam}" sh -c \
+    docker exec "$(ctr "${cam}")" sh -c \
       "ffprobe -v error -rtsp_transport tcp -timeout 3000000 \
          -i rtsp://127.0.0.1:8554/e2e-${cam#rtsp-} -show_entries stream=codec_name -of csv=p=0"
   # ${cam#rtsp-} is expanded HERE, by this script. It was escaped until
@@ -119,3 +190,4 @@ done
 echo "▸ stack is ready"
 echo "     SPA        http://localhost:${API_PORT}/"
 echo "     Keycloak   http://localhost:${KEYCLOAK_PORT}/"
+echo "     Live HLS   http://localhost:${HLS_PUBLIC_PORT}/"

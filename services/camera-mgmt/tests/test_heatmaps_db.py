@@ -153,7 +153,7 @@ def clean(cams):
 
 
 def _store(meta, image=JPEG):
-    from backend.services import heatmaps
+    from backend.services.heatmaps import heatmaps
 
     async def go(s):
         return await heatmaps.store(s, meta, image)
@@ -161,8 +161,16 @@ def _store(meta, image=JPEG):
     return _session(go)
 
 
+# A recent whole hour, NOT a calendar date. These rows carry real retention
+# deadlines (`expires_at > now()` on every read, and the sweep deletes what is
+# past it), so a fixed date silently turns every row into an expired one once
+# the retention window has gone by — which is how this suite went red without
+# a line of it changing.
+T0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - timedelta(days=1)
+
+
 def _meta(slug="gate-a1b2", session_id=None, **kw):
-    started = datetime(2026, 9, 20, 8, 0, tzinfo=timezone.utc).timestamp()
+    started = T0.timestamp()
     body = {"kind": "live", "camera": slug,
             "session_id": session_id or uuid.uuid4().hex,
             "session_started_at": started, "captured_at": started + 60,
@@ -277,7 +285,7 @@ class TestTheLiveKind:
 
 class TestWhatThePageReads:
     def test_one_row_per_configured_camera_with_its_newest_picture(self, cams):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         sid = uuid.uuid4().hex
         started = _meta()["session_started_at"]
         _store(_meta(session_id=sid, captured_at=started + 60))
@@ -293,14 +301,14 @@ class TestWhatThePageReads:
         assert gate["runtime_enabled"] is True                  # no row means ON
 
     def test_an_expired_picture_is_not_served_even_before_the_sweep(self, cams):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         _store(_meta())
         asyncio.run(_fetch("UPDATE heatmap_artifacts SET expires_at = now() - interval '1 day'"))
         [row] = asyncio.run(_fetch("SELECT id FROM heatmap_artifacts"))
         assert _session(lambda s: heatmaps.artifact(s, row["id"])) is None
 
     def test_sessions_come_back_newest_first_with_their_last_picture(self, cams):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         started = _meta()["session_started_at"]
         first, second = uuid.uuid4().hex, uuid.uuid4().hex
         _store(_meta(session_id=first, session_started_at=started, captured_at=started + 60,
@@ -319,7 +327,7 @@ class TestTheRuntimeSwitch:
 
     @pytest.fixture(autouse=True)
     def _no_push(self, monkeypatch):
-        from backend.services import analytics_client
+        from backend.services.analytics import analytics_client
 
         async def pretend(slug, enabled, *, mode="resume"):
             return True
@@ -336,7 +344,7 @@ class TestTheRuntimeSwitch:
         return _session(go)
 
     def _set(self, enabled, mode="resume"):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         camera = self._camera()
         return _session(lambda s: heatmaps.set_runtime(s, camera, enabled, mode=mode,
                                                        actor="tester"))
@@ -383,7 +391,7 @@ class TestTheRuntimeSwitch:
         assert after["analytics_config"] == before["analytics_config"]
 
     def test_the_reconcile_loop_is_told_about_every_configured_camera(self):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         _store(_meta())
         self._set(False)
         wanted = _session(lambda s: heatmaps.desired_runtime(s))
@@ -472,7 +480,7 @@ class TestOrphanedSessions:
 
     # ── half two: the sweep, for a camera that never comes back ───────────────
     def test_the_sweep_closes_an_active_session_gone_quiet(self):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         started = _meta()["session_started_at"]
         _store(_meta(captured_at=started + 60))
         self._age(heatmaps.STALE_ACTIVE_S + 60)
@@ -482,7 +490,7 @@ class TestOrphanedSessions:
         assert row["ended_at"].timestamp() == pytest.approx(started + 60)
 
     def test_the_sweep_leaves_a_session_that_is_still_uploading_alone(self):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         _store(_meta())
         self._age(heatmaps.STALE_ACTIVE_S // 2)          # quiet, but not long enough
         assert _session(lambda s: heatmaps.close_stale_sessions(s)) == 0
@@ -492,7 +500,7 @@ class TestOrphanedSessions:
     def test_the_sweep_never_closes_a_frozen_session(self):
         """An operator who switches a camera off overnight must still be offered
         Resume in the morning, and a frozen session is silent by design."""
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         started = _meta()["session_started_at"]
         _store(_meta(kind="final", status="frozen", close_reason="operator",
                      session_ended_at=started + 90, captured_at=started + 90))
@@ -502,7 +510,7 @@ class TestOrphanedSessions:
         assert row["status"] == "frozen" and row["close_reason"] == "operator"
 
     def test_the_retention_sweep_runs_the_close_as_part_of_its_pass(self):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         _store(_meta())
         self._age(heatmaps.STALE_ACTIVE_S + 60)
         _session(lambda s: heatmaps.purge_expired(s))
@@ -510,7 +518,7 @@ class TestOrphanedSessions:
         assert row["status"] == "closed"
 
     def test_a_closed_orphan_is_purged_once_its_pictures_expire(self):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         _store(_meta())
         self._age(heatmaps.STALE_ACTIVE_S + 60)
         _session(lambda s: heatmaps.close_stale_sessions(s))
@@ -521,7 +529,7 @@ class TestOrphanedSessions:
 
 class TestRetention:
     def test_the_sweep_deletes_what_is_past_its_deadline(self):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         _store(_meta())
         _store(_meta(slug="yard-c3d4"))
         asyncio.run(_fetch("UPDATE heatmap_artifacts SET expires_at = now() - interval '1 day' "
@@ -532,7 +540,7 @@ class TestRetention:
         assert len(rows) == 1
 
     def test_a_closed_session_goes_when_its_last_picture_does(self):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         sid = uuid.uuid4().hex
         _store(_meta(session_id=sid, status="closed", close_reason="schedule ended",
                      session_ended_at=_meta()["session_started_at"] + 120))
@@ -553,7 +561,7 @@ class TestRetention:
 
 
 class TestTheEngineGate:
-    """One engine per camera, refused at the door (services/detection_engine.py).
+    """One engine per camera, refused at the door (services/analytics/detection_engine.py).
 
     Both sides can render `Heatmap_overlay`, so a camera handed from one engine
     to the other would otherwise keep accepting pictures from the one that no
@@ -567,7 +575,7 @@ class TestTheEngineGate:
         monkeypatch.setattr(settings, "deepstream_sync_enabled", True)
 
     def test_the_engine_that_does_not_own_the_camera_is_refused(self, monkeypatch):
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         self._deepstream(monkeypatch)
         with pytest.raises(heatmaps.WrongEngine):
             _store(_meta())                 # unsigned = cpu, and cpu is not the engine
@@ -576,7 +584,7 @@ class TestTheEngineGate:
         """WHY THE CHECK PRECEDES THE UPSERT. A session row written for a producer
         that may not own it is a session nothing owns, and it is exactly these
         rows that `_close_superseded` and the stale sweep then reason about."""
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         self._deepstream(monkeypatch)
         with pytest.raises(heatmaps.WrongEngine):
             _store(_meta())
@@ -591,7 +599,7 @@ class TestTheEngineGate:
 
     def test_a_pipeline_that_forgets_to_name_itself_is_shut_out(self, monkeypatch):
         """The default fails CLOSED for everyone but the one caller it exists for."""
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         self._deepstream(monkeypatch)
         with pytest.raises(heatmaps.WrongEngine):
             _store(_meta(source=""))
@@ -605,7 +613,7 @@ class TestTheEngineGate:
     def test_the_cpu_engine_is_refused_once_the_pipeline_owns_the_camera(self, monkeypatch):
         """The handover direction that matters: analytics still running after the
         operator switched the engine must not keep writing the same camera."""
-        from backend.services import heatmaps
+        from backend.services.heatmaps import heatmaps
         _store(_meta())                     # cpu owns it, this lands
         self._deepstream(monkeypatch)
         with pytest.raises(heatmaps.WrongEngine):
@@ -621,7 +629,8 @@ class TestOneBackgroundPerCamera:
     def store_chunk(self, monkeypatch):
         import io
         import numpy as np
-        from backend.services import heatmap_chunks, object_store
+        from backend.services.heatmaps import heatmap_chunks
+        from backend.services import object_store
         put = []
         monkeypatch.setattr(object_store, "is_configured", lambda: True)
         monkeypatch.setattr(object_store, "put",
@@ -629,7 +638,7 @@ class TestOneBackgroundPerCamera:
         buf = io.BytesIO()
         np.savez_compressed(buf, heat=np.zeros((90, 160), np.float32))
         heat = buf.getvalue()
-        t0 = datetime(2026, 9, 20, 8, 0, tzinfo=timezone.utc).timestamp()
+        t0 = T0.timestamp()
 
         def go(minute, background):
             meta = {"camera": "gate-a1b2", "period_start": t0 + 60 * minute,
@@ -661,7 +670,8 @@ class TestOneBackgroundPerCamera:
         assert bytes(row["image"]) == JPEG
 
     def test_a_frame_nobody_refreshes_is_purged_with_retention(self, store_chunk, monkeypatch):
-        from backend.services import heatmap_chunks, object_store
+        from backend.services.heatmaps import heatmap_chunks
+        from backend.services import object_store
         monkeypatch.setattr(object_store, "delete_many", lambda keys: len(keys))
         store_chunk(0, JPEG)
         _session(heatmap_chunks.purge_expired)
@@ -679,7 +689,8 @@ def blocks(monkeypatch):
     with the object store stubbed (objects named, never written)."""
     import io
     import numpy as np
-    from backend.services import heatmap_chunks, object_store
+    from backend.services.heatmaps import heatmap_chunks
+    from backend.services import object_store
     deleted = []
     monkeypatch.setattr(object_store, "is_configured", lambda: True)
     monkeypatch.setattr(object_store, "put", lambda key, data, content_type="": key)
@@ -688,7 +699,7 @@ def blocks(monkeypatch):
     buf = io.BytesIO()
     np.savez_compressed(buf, heat=np.zeros((90, 160), np.float32))
     heat = buf.getvalue()
-    t0 = datetime(2026, 9, 20, 8, 0, tzinfo=timezone.utc)
+    t0 = T0
 
     def go(*minutes):
         for minute in minutes:
@@ -709,7 +720,7 @@ def _set_caps(cams, **params):
 
 
 def _enforce(cams, now):
-    from backend.services import heatmap_chunks
+    from backend.services.heatmaps import heatmap_chunks
 
     async def go(s):
         cfg = (await s.execute(text_("SELECT analytics_config FROM cameras WHERE id = :i"),
@@ -779,7 +790,7 @@ class TestStorageCaps:
 
 class TestAvailability:
     def test_lists_the_local_days_with_heat_and_the_caps(self, cams, blocks):
-        from backend.services import heatmap_chunks
+        from backend.services.heatmaps import heatmap_chunks
         _set_caps(cams, retention_days=14, storage_mb=200)
         blocks(0, 60 * 48)                                           # 20 Sep and 22 Sep
 

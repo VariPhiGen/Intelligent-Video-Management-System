@@ -1,40 +1,40 @@
 # Web framework
-fastapi==0.115.5
-uvicorn[standard]==0.32.1
-uvloop==0.21.0
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+uvloop==0.23.0
 
 # Database — async SQLAlchemy + asyncpg driver
-sqlalchemy[asyncio]==2.0.36
-asyncpg==0.30.0
+sqlalchemy[asyncio]==2.1.9
+asyncpg==0.32.0
 
 # Alembic migrations
-alembic==1.14.0
+alembic==1.20.1
 
 # Redis async client
-redis==5.2.1
+redis==8.2.0
 
 # HTTP client (for MediaMTX REST API calls)
-httpx==0.28.0
+httpx==0.28.1
 
 # Configuration
-pydantic==2.9.2
-pydantic-settings==2.6.1
+pydantic==2.14.4
+pydantic-settings==2.16.3
 
 # Structured logging
-structlog==24.4.0
+structlog==26.1.0
 
 # Async file I/O (for CSV bulk upload)
-aiofiles==24.1.0
+aiofiles==25.1.0
 
 # Multipart form uploads (CSV bulk upload)
-python-multipart==0.0.18
+python-multipart==0.0.34
 
 # APScheduler for periodic tasks (optional fallback to asyncio native tasks)
-apscheduler==3.10.4
+apscheduler==3.11.3
 
 # Identity: validate Keycloak OIDC Bearer JWTs (RS256 via JWKS)
-PyJWT==2.10.1
-cryptography==43.0.3
+PyJWT==2.15.1
+cryptography==50.0.2
 
 # ONVIF camera interrogation for discovery (GetProfiles / GetStreamUri / device info)
 onvif-zeep==0.2.12
@@ -42,36 +42,36 @@ onvif-zeep==0.2.12
 # Excel export for the uptime report (same pin as the NVR service)
 openpyxl==3.1.5
 # §63 BSA chain-of-custody certificate for evidence packages (pure-Python, air-gap safe)
-fpdf2==2.8.1
+fpdf2==2.9.0
 # The bridge outbound port (P2). Used by services/bridge/mqtt.py only.
 aiomqtt>=2.0
 
 # S3 mirror for Data Collection datasets. Imported lazily inside
 # services/s3_upload.py so the module still loads where it is absent.
-boto3==1.35.76
+boto3==1.44.9
 
-# Kafka producer for the QA review sink (services/qa_sink.py). Imported lazily
+# Kafka producer for the QA review sink (services/quality/qa_sink.py). Imported lazily
 # so an appliance with no sink configured still starts without it. Pure Python
 # — no librdkafka — which keeps the air-gapped install story unchanged.
-aiokafka==0.12.0
+aiokafka==0.15.0
 
 # Burns the annotation's box onto a copy of the frame for the QA review sink
-# (services/image_label.py). Already present transitively in the image; pinned
+# (services/quality/image_label.py). Already present transitively in the image; pinned
 # here because this is now a DIRECT dependency and a transitive one can vanish
 # on an unrelated version bump.
-Pillow==12.3.0
+Pillow==13.0.0
 
 # Email and SFTP event destinations (services/event_delivery/adapters/email.py,
 # sftp.py). Imported lazily inside the adapters; both are pure Python on top of
 # the cryptography pin above.
-aiosmtplib==3.0.2
-asyncssh==2.17.0
+aiosmtplib==5.1.3
+asyncssh==2.24.1
 
 # IANA zone data for patrol schedules in a site's local time (zoneinfo; the slim
 # image has no system tzdata).
-tzdata==2025.2
+tzdata==2026.6
 
 # Heatmap ranges: the 5-minute heat arrays are summed and rendered here
 # (blur, colour map, blend) exactly as the analytics service renders them.
 numpy>=1.26,<3
-opencv-python-headless>=4.9,<4.12
+opencv-python-headless>=4.9,<5.2

@@ -80,3 +80,42 @@ async def test_host_key_probe_returns_fingerprint_only(client,mint,monkeypatch):
     r=await client.post('/api/event-integrations/sftp-host-key',headers=auth(mint),json={'host':'nas.lan'})
     assert r.status_code==200 and r.json()=={'fingerprint':'SHA256:'+'B'*43}
     assert (await client.post('/api/event-integrations/sftp-host-key',headers=auth(mint,'operator'),json={'host':'nas.lan'})).status_code==403
+
+
+# ── Label Studio, for Quality review rejections (087) ───────────────────────
+
+LS = dict(name='False positives', kind='labelstudio',
+          config={'url': 'https://ls.site.lan', 'default_project': 3, 'projects': {'no_helmet': 7}},
+          secret='ls-token-secret')
+
+async def test_label_studio_token_is_write_only(client,mint):
+    r=await client.post('/api/event-destinations',headers=auth(mint),json=LS)
+    assert r.status_code==201,r.text
+    body=r.json()
+    assert body['kind']=='labelstudio' and body['has_secret'] and body['config']['projects']=={'no_helmet':7}
+    assert 'ls-token-secret' not in r.text and 'secret_enc' not in body
+
+async def test_label_studio_destination_is_validated_without_echoing_the_token(client,mint):
+    for config in ({'url':'https://169.254.169.254/'},{'url':'http://ls.site.lan'},
+                   {'url':'https://ls.site.lan','projects':{'no_helmet':0}},{'url':'https://ls.site.lan','extra':1}):
+        r=await client.post('/api/event-destinations',headers=auth(mint),json={**LS,'config':config})
+        assert r.status_code==422 and 'ls-token-secret' not in r.text, (config, r.text)
+    # LAN HTTP, as for a webhook, only when explicitly allowed.
+    r=await client.post('/api/event-destinations',headers=auth(mint),
+                        json={**LS,'config':{'url':'http://ls.site.lan'},'allow_insecure':True})
+    assert r.status_code==201,r.text
+
+async def test_label_studio_cannot_be_enabled_without_a_token(client,mint,db):
+    row=EventDestination(id=uuid4(),name='LS',kind='labelstudio',config={'url':'https://ls.site.lan'},
+                         secret_enc=None,enabled=False,media=False,allow_insecure=False,rate_per_min=120)
+    db.add(row)
+    r=await client.patch(f'/api/event-destinations/{row.id}',headers=auth(mint),json={'enabled':True})
+    assert r.status_code==422 and 'credential' in r.json()['detail']
+
+async def test_label_studio_takes_no_event_subscriptions(client,mint,db):
+    row=EventDestination(id=uuid4(),name='LS',kind='labelstudio',config={'url':'https://ls.site.lan'},
+                         secret_enc=encrypt('t'),enabled=True,media=False,allow_insecure=False,rate_per_min=120)
+    db.add(row)
+    r=await client.post('/api/event-subscriptions',headers=auth(mint),
+                        json=dict(destination_id=str(row.id),name='All',types=['ai.event.created']))
+    assert r.status_code==422 and 'Quality review rejections only' in r.json()['detail']

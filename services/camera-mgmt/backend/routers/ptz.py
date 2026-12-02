@@ -7,8 +7,8 @@ semantics (leases, watchdogs, a command rate no other endpoint here sees).
 Three layers, deliberately separate:
 
     routers/ptz.py          HTTP, RBAC, audit, capability gating   ← you are here
-    services/ptz_control.py leases + the deadman watchdog
-    services/onvif_ptz.py   the ONVIF protocol itself
+    services/ptz/ptz_control.py leases + the deadman watchdog
+    services/onvif/onvif_ptz.py   the ONVIF protocol itself
 
 **Capability gating is the product rule.** A PTZ control never appears on, and
 never reaches, a fixed camera. Every route here goes through `_ptz_target`,
@@ -66,14 +66,18 @@ from ..models import (
 )
 from ..security import get_principal, require_role
 from ..services import audit as audit_svc
-from ..services import onvif_media, onvif_ptz, ptz_calibrate, ptz_control, ptz_presets, ptz_track
+from backend.services.onvif import onvif_media, onvif_ptz
+from backend.services.ptz import ptz_calibrate, ptz_control, ptz_presets, ptz_track
 from ..services import policy as policy_svc
 from ..services.policy import require_capability
 # Camera lookup and ONVIF credential resolution are camera-generic and already
 # battle-tested in cameras.py (they own the 404 / "credentials do not decrypt"
 # wording the SPA deep-links on). Imported rather than re-implemented so the two
 # surfaces cannot drift; cameras.py does not import this module, so no cycle.
-from .cameras import _get_camera_or_404, _onvif_target_or_409
+from .camera_onvif import _onvif_target_or_409
+from .cameras import _get_camera_or_404
+from backend.services import camera_store, recording_guard
+from backend.services.ptz import ptz_store
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/cameras", tags=["ptz"])
@@ -283,7 +287,7 @@ async def ptz_move(
     # a response; the paired onvif_ptz.timing line's soap_ms is what the CAMERA
     # cost. total_ms − soap_ms is our own overhead and should be a millisecond
     # or two. This is the pair to read when diagnosing lag — see the module note
-    # in services/onvif_ptz.py.
+    # in services/onvif/onvif_ptz.py.
     log.info("ptz.move", slug=camera.slug, total_ms=round((time.monotonic() - t0) * 1000, 1))
     return {"status": "moving", "stops_in_seconds": timeout}
 
@@ -413,6 +417,23 @@ async def ptz_status(
         log.debug("ptz.status_unavailable", slug=camera.slug, error=str(exc))
         status = None
     zoom = (status or {}).get("zoom")
+    # A GetStatus fault used to send zoom_scale with mag null, and the pad redrew its readout and chips from scratch
+    # every few seconds on cameras that fault now and then (2026-10-29). The lens did not move because the camera
+    # failed to answer, so the last zoom it DID report (per camera, Valkey, 10 min) stands in for the magnification,
+    # flagged `zoom_stale` so nothing mistakes it for a fresh reading. `status` itself stays null — the pan/tilt
+    # readout must not pretend. Best-effort both ways: no Valkey = the old behaviour.
+    zoom_stale = False
+    try:
+        from .. import redis_client
+        r = await redis_client.get_redis()
+        if zoom is not None:
+            await r.set(f"ptz:lastzoom:{camera.slug}", str(zoom), ex=600)
+        else:
+            raw = await r.get(f"ptz:lastzoom:{camera.slug}")
+            if raw is not None:
+                zoom, zoom_stale = float(raw), True
+    except Exception as exc:                            # noqa: BLE001 — advisory
+        log.debug("ptz.lastzoom_unavailable", slug=camera.slug, error=str(exc)[:200])
     model = ptz_calibrate.angle_model(camera.ptz_calibration)
     home = await _home_ref(camera, db) if model else None
     return {
@@ -423,6 +444,7 @@ async def ptz_status(
         # camera without absolute zoom to go to a chosen step)
         "zoom_scale": (ptz_calibrate.zoom_scale(camera.ptz_calibration, zoom)
                        if ptz_control.supports(_caps, "absolute", "zoom") else None),
+        "zoom_stale": zoom_stale,
         # degrees right of / up from Home and above level — null without measured angles
         "angles": ptz_calibrate.degrees_of(model, _caps, status, home) if model else None,
         "home_known": home is not None,
@@ -469,9 +491,7 @@ async def _fresh_jpeg(slug: str) -> Optional[bytes]:
 
 
 async def _preset_or_404(db: AsyncSession, camera_id: uuid.UUID, preset_token: str) -> PtzPreset:
-    from sqlalchemy import select
-    row = (await db.execute(select(PtzPreset).where(PtzPreset.camera_id == camera_id,
-                                                    PtzPreset.token == preset_token))).scalar_one_or_none()
+    row = await ptz_store.preset(db, camera_id, preset_token)
     if row is None:
         raise HTTPException(404, detail="No such preset on this camera")
     return row
@@ -487,13 +507,11 @@ async def patch_preset(
 ) -> dict[str, Any]:
     """Rename / mark Home / reorder — VMS-side only (models.PtzPresetPatch says why a rename never goes to the
     camera). One Home per camera."""
-    from sqlalchemy import update
     camera = await _get_camera_or_404(camera_id, db)
     row = await _preset_or_404(db, camera.id, preset_token)
     changes = body.model_dump(exclude_none=True)
     if body.is_home:
-        await db.execute(update(PtzPreset).where(PtzPreset.camera_id == camera.id, PtzPreset.token != preset_token)
-                         .values(is_home=False))
+        await ptz_store.clear_home_except(db, camera.id, preset_token)
     for k, v in changes.items():
         setattr(row, k, v.strip() if isinstance(v, str) else v)
     await db.commit()
@@ -565,19 +583,24 @@ async def put_preset_analytics(
     """Replace this preset's zones + rules — validated exactly like a fixed camera's (PUT /cameras/{id}/analytics).
     The first preset given a rule switches the camera's AI to following its presets; it applies at once when the
     camera is confirmed at this preset (else at its next arrival)."""
-    from sqlalchemy import select as sa_select
-
-    from ..models import AnalyticsActivityType
-    from ..services import activity_catalog, ptz_views
+    from backend.services.analytics import activity_catalog
+    from backend.services.ptz import ptz_views
+    # Locked first, like the camera's own save: a recording-off save racing
+    # this one must wait (services/recording_guard.py).
+    await camera_store.lock_row(db, camera_id)
     camera = await _get_camera_or_404(camera_id, db)
     row = await _preset_or_404(db, camera.id, preset_token)
-    catalog = {t.key: t for t in (await db.execute(sa_select(AnalyticsActivityType))).scalars().all()}
+    catalog = {t.key: t for t in await activity_catalog.catalog_rows(db)}
     unknown = sorted({a.type for a in body.activities if a.type not in catalog})
     if unknown:
         raise HTTPException(422, f"Unknown activity type(s): {', '.join(unknown)}")
     problems = activity_catalog.validate_activities(catalog, row.analytics_config or {}, body.activities, body.regions)
     if problems:
         raise HTTPException(422, "; ".join(problems))
+    # A preset's activities run on the camera's recording, so the same rule.
+    refusal = recording_guard.save_refusal(bool(camera.recording), body.activities)
+    if refusal:
+        raise HTTPException(409, refusal)
     cfg = body.model_dump()
     row.analytics_config = cfg if (cfg.get("regions") or cfg.get("activities")) else None
     # Saved in the editor, which shows them on the preset's CURRENT picture: that is the check a moved view waited for.
@@ -636,7 +659,7 @@ async def take_preset_reference(
     jpeg = await _fresh_jpeg(camera.slug)
     if not jpeg:
         raise HTTPException(502, detail="No picture from the stream right now")
-    from ..services import ptz_view_changes, ptz_views
+    from backend.services.ptz import ptz_view_changes, ptz_views
     small = ptz_track.shrink(jpeg)
     now = datetime.now(timezone.utc)
     night = ptz_track.is_night(small)
@@ -671,7 +694,7 @@ async def review_preset_zones(
 ) -> dict[str, Any]:
     """{"action": "accept"} — the zones are right on the new picture: the preset's rules run again.
     {"action": "undo"} — put the zones back where they were before they were moved with the view (stays in review)."""
-    from ..services import ptz_view_changes, ptz_views
+    from backend.services.ptz import ptz_view_changes, ptz_views
     camera = await _get_camera_or_404(camera_id, db)
     row = await _preset_or_404(db, camera.id, preset_token)
     review = row.analytics_review
@@ -717,8 +740,7 @@ async def preset_previous_reference(
 
 
 async def _archived_or_404(db: AsyncSession, camera_id: uuid.UUID, archive_id: uuid.UUID):
-    from ..models import PtzViewArchive
-    a = await db.get(PtzViewArchive, archive_id)
+    a = await ptz_store.archive(db, archive_id)
     if a is None or a.camera_id != camera_id:
         raise HTTPException(404, detail="No such deleted preset")
     return a
@@ -730,13 +752,9 @@ async def list_archived_views(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Zones + rules of this camera's deleted presets, newest first."""
-    from sqlalchemy import select as sa_select
-
-    from ..models import PtzViewArchive
-    from ..services import ptz_view_changes
+    from backend.services.ptz import ptz_view_changes
     await _get_camera_or_404(camera_id, db)
-    rows = (await db.execute(sa_select(PtzViewArchive).where(PtzViewArchive.camera_id == camera_id)
-                             .order_by(PtzViewArchive.archived_at.desc()))).scalars().all()
+    rows = await ptz_store.archives_for(db, camera_id)
     return {"archived": [ptz_view_changes.archive_out(a) for a in rows]}
 
 
@@ -763,7 +781,7 @@ async def copy_archived_view(
 ) -> dict[str, Any]:
     """Copy a deleted preset's zones + rules onto preset {"preset_token"} — replacing its own only with
     {"replace": true}. Lined up with the preset's picture when it can be, and always left for a check ("review")."""
-    from ..services import ptz_view_changes, ptz_views
+    from backend.services.ptz import ptz_view_changes, ptz_views
     camera = await _get_camera_or_404(camera_id, db)
     a = await _archived_or_404(db, camera.id, archive_id)
     row = await _preset_or_404(db, camera.id, str((body or {}).get("preset_token") or ""))
@@ -869,9 +887,7 @@ async def save_preset(
     camera can be sent by anyone afterwards, which is configuration. Audited
     for the same reason.
     """
-    from sqlalchemy import select as sa_select
-
-    from ..services import ptz_view_changes, ptz_views
+    from backend.services.ptz import ptz_view_changes, ptz_views
     camera, target, token, _caps = await _ptz_target(camera_id, db)
     ip, port, user, password = target
     principal = await get_principal(request)
@@ -879,8 +895,7 @@ async def save_preset(
     # Re-saving over a preset moves its VIEW: what its zones were drawn on, before it changes (phase 3).
     before = None
     if body.token:
-        before = (await db.execute(sa_select(PtzPreset).where(PtzPreset.camera_id == camera.id,
-                                                              PtzPreset.token == body.token))).scalar_one_or_none()
+        before = await ptz_store.preset(db, camera.id, body.token)
     old_zoom = before.zoom if before is not None else None
     old_pictures = (before.reference, before.reference_night, before.thumbnail) if before is not None else None
     try:
@@ -893,8 +908,7 @@ async def save_preset(
     if not body.token and new_token:
         # A NEW preset in a slot VMS still has a row for (a preset the camera lost, its number handed out again): that
         # row is another view — its zones go to the archive, not onto this preset.
-        stale = (await db.execute(sa_select(PtzPreset).where(PtzPreset.camera_id == camera.id,
-                                                             PtzPreset.token == new_token))).scalar_one_or_none()
+        stale = await ptz_store.preset(db, camera.id, new_token)
         if stale is not None:
             kept = ptz_view_changes.archive_row(stale, by, "its number was given to a new preset")
             if kept is not None:
@@ -941,14 +955,12 @@ async def delete_preset(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    from sqlalchemy import select as sa_select
 
-    from ..services import ptz_view_changes, ptz_views
+    from backend.services.ptz import ptz_view_changes, ptz_views
     camera, target, token, _caps = await _ptz_target(camera_id, db)
     ip, port, user, password = target
     principal = await get_principal(request)
-    row = (await db.execute(sa_select(PtzPreset).where(PtzPreset.camera_id == camera.id,
-                                                       PtzPreset.token == preset_token))).scalar_one_or_none()
+    row = await ptz_store.preset(db, camera.id, preset_token)
     if row is None or not row.missing_on_camera:        # a missing one is gone from the camera already: just forget it
         try:
             await onvif_ptz.remove_preset(ip, port, user, password, token, preset_token)
@@ -1054,8 +1066,6 @@ async def _remember_home(camera: Camera, db: AsyncSession, here: Optional[dict],
 async def _note_home_on_arrival(camera_id: uuid.UUID, slug: str) -> None:
     """After GotoHomePosition: wait for the head to stop and record where — unless something else moved it in
     the meantime (then the place it stopped isn't home, and nothing is recorded)."""
-    from sqlalchemy import select
-
     from ..db import AsyncSessionLocal
     try:
         resolved = await ptz_control._resolve_target(slug)   # noqa: SLF001
@@ -1075,7 +1085,7 @@ async def _note_home_on_arrival(camera_id: uuid.UUID, slug: str) -> None:
         if not here or (hint and hint.get("cause") != "home"):
             return
         async with AsyncSessionLocal() as db:
-            cam = (await db.execute(select(Camera).where(Camera.id == camera_id))).scalar_one()
+            cam = await ptz_store.camera(db, camera_id)
             rec = {"pan": here.get("pan"), "tilt": here.get("tilt"), "zoom": here.get("zoom"),
                    "at": datetime.now(timezone.utc).isoformat(), "by": "go-to-home"}
             if rec["pan"] is None or rec["tilt"] is None:
@@ -1092,9 +1102,7 @@ async def _home_ref(camera: Camera, db: AsyncSession) -> Optional[dict]:
     rec = (camera.camera_metadata or {}).get("ptz_home")
     if isinstance(rec, dict) and rec.get("pan") is not None and rec.get("tilt") is not None:
         return rec
-    from sqlalchemy import select
-    row = (await db.execute(select(PtzPreset).where(PtzPreset.camera_id == camera.id, PtzPreset.is_home.is_(True))
-                            .limit(1))).scalar_one_or_none()
+    row = await ptz_store.home_preset(db, camera.id)
     if row is not None and row.pan is not None and row.tilt is not None:
         return {"pan": row.pan, "tilt": row.tilt, "zoom": row.zoom, "preset": row.token}
     return None
@@ -1235,7 +1243,6 @@ async def _check_centre(camera_id: uuid.UUID, slug: str, before: bytes, x: float
     """Where did the click land? One correction if it missed; what it learned is saved on the calibration.
     Runs after the reply (the camera starts moving at once); never fails anything — it logs and gives up."""
     import json
-    from sqlalchemy import select
 
     from .. import redis_client
     from ..db import AsyncSessionLocal
@@ -1247,7 +1254,7 @@ async def _check_centre(camera_id: uuid.UUID, slug: str, before: bytes, x: float
             return
         ip, port, user, password, profile = resolved
         async with AsyncSessionLocal() as db:
-            cam = (await db.execute(select(Camera).where(Camera.id == camera_id))).scalar_one()
+            cam = await ptz_store.camera(db, camera_id)
             cal, caps = cam.ptz_calibration, cam.ptz_capabilities or {}
         if not cal:
             return
@@ -1281,7 +1288,7 @@ async def _check_centre(camera_id: uuid.UUID, slug: str, before: bytes, x: float
         learned = res.pop("learned", None)
         if learned:
             async with AsyncSessionLocal() as db:
-                cam = (await db.execute(select(Camera).where(Camera.id == camera_id))).scalar_one()
+                cam = await ptz_store.camera(db, camera_id)
                 # Only onto the calibration it was measured against — a recalibration meanwhile starts fresh.
                 if cam.ptz_calibration and cam.ptz_calibration.get("measured_at") == cal.get("measured_at"):
                     cam.ptz_calibration = {**cam.ptz_calibration, "learned": learned["learned"]}
@@ -1335,11 +1342,7 @@ def _csv_list(v: Optional[str]) -> Optional[list[str]]:
 
 
 async def _camera_names(db: AsyncSession, ids: Optional[list] = None) -> dict[str, str]:
-    from sqlalchemy import select
-    q = select(Camera.id, Camera.name)
-    if ids:
-        q = q.where(Camera.id.in_(ids))
-    return {str(i): n for i, n in (await db.execute(q)).all()}
+    return {str(i): n for i, n in await ptz_store.camera_names(db, ids)}
 
 
 async def _history_response(db: AsyncSession, camera_ids, since, until, state, cause, preset, actor, offset, limit,
@@ -1432,15 +1435,10 @@ async def ptz_history_all(
 async def ptz_overview(request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Every PTZ camera on one page: where it points now, presets, calibration, last move. (Patrol state comes
     from the patrols extension's own /ptz/patrols/status — the core does not know patrols exist.)"""
-    from sqlalchemy import func, select
-    cams = (await db.execute(select(Camera).order_by(Camera.name))).scalars().all()
+    cams = await ptz_store.cameras_by_name(db)
     ptz = [c for c in cams if (c.ptz_capabilities or {}).get("supported") is True]
-    counts = dict((await db.execute(select(PtzPreset.camera_id, func.count()).where(
-        PtzPreset.camera_id.in_([c.id for c in ptz]), PtzPreset.missing_on_camera.is_(False))
-        .group_by(PtzPreset.camera_id))).all()) if ptz else {}
-    missing = dict((await db.execute(select(PtzPreset.camera_id, func.count()).where(
-        PtzPreset.camera_id.in_([c.id for c in ptz]), PtzPreset.missing_on_camera.is_(True))
-        .group_by(PtzPreset.camera_id))).all()) if ptz else {}
+    counts = await ptz_store.preset_counts(db, [c.id for c in ptz], missing=False) if ptz else {}
+    missing = await ptz_store.preset_counts(db, [c.id for c in ptz], missing=True) if ptz else {}
     current = await ptz_track.current_for([str(c.id) for c in ptz])
     # The calibration column: each camera's run state (queued / running + step / done / failed + why), and its
     # place in the queue — what the page polls to show bulk calibration live.
@@ -1507,17 +1505,15 @@ async def _calib_state(slug: str, **fields: Any) -> None:
 
 
 async def _hold(slug: str) -> None:
-    """Hold the control lease for the calibration (operators get the usual 409; a patrol pauses, naming it)."""
-    from .. import redis_client
-    r = await redis_client.get_redis()
-    await r.set(f"ptz:lock:{slug}", _CALIB_HOLDER, ex=max(15, settings.ptz_lock_ttl))
+    """Hold the control lease for the calibration before every move. An operator outranks it
+    (ptz_control.PRIORITY): taking the camera ends the calibration with ptz_control.Preempted instead of the
+    calibration silently taking it back on its next step; a patrol pauses, naming it."""
+    await ptz_control.hold_system(slug, "calibration")
     await ptz_control.note_mover(slug, "calibration", None)
 
 
 async def _run_calibration(camera_id: uuid.UUID, slug: str, by: str) -> None:
-    from sqlalchemy import select
 
-    from .. import redis_client
     from ..db import AsyncSessionLocal
     from ..services import snapshot as snapshot_svc
 
@@ -1527,7 +1523,7 @@ async def _run_calibration(camera_id: uuid.UUID, slug: str, by: str) -> None:
         return
     ip, port, user, password, profile = resolved
     async with AsyncSessionLocal() as db:
-        caps = (await db.execute(select(Camera.ptz_capabilities).where(Camera.id == camera_id))).scalar_one() or {}
+        caps = await ptz_store.capabilities(db, camera_id) or {}
     # Fresh capabilities first: the movement LIMITS (caps["ranges"]) keep the test moves inside what the camera
     # accepts — a probe from before ranges were recorded has none, and i-PRO refuses an out-of-range move.
     try:
@@ -1536,7 +1532,7 @@ async def _run_calibration(camera_id: uuid.UUID, slug: str, by: str) -> None:
             fresh["probed_at"] = datetime.now(timezone.utc).isoformat()
             caps = fresh
             async with AsyncSessionLocal() as db:
-                cam_row = (await db.execute(select(Camera).where(Camera.id == camera_id))).scalar_one()
+                cam_row = await ptz_store.camera(db, camera_id)
                 cam_row.ptz_capabilities = fresh
                 await db.commit()
     except Exception as exc:                            # noqa: BLE001 — calibrate with what we had
@@ -1572,7 +1568,7 @@ async def _run_calibration(camera_id: uuid.UUID, slug: str, by: str) -> None:
                                       notes=notes)
         doc["by"] = by
         async with AsyncSessionLocal() as db:
-            cam = (await db.execute(select(Camera).where(Camera.id == camera_id))).scalar_one()
+            cam = await ptz_store.camera(db, camera_id)
             cam.ptz_calibration = doc
             await db.commit()
         await _calib_state(slug, state="done", step=None, notes=notes[-40:],
@@ -1584,13 +1580,14 @@ async def _run_calibration(camera_id: uuid.UUID, slug: str, by: str) -> None:
     except asyncio.CancelledError:
         await _calib_state(slug, state="failed", error="cancelled")
         raise
+    except ptz_control.Preempted as exc:
+        log.info("ptz.calibration_preempted", slug=slug, by=exc.holder)
+        await _calib_state(slug, state="failed", error=str(exc), notes=notes[-40:])
     except Exception as exc:                            # noqa: BLE001 — the UI shows the reason
         log.warning("ptz.calibration_failed", slug=slug, error=str(exc)[:300], notes=notes[-10:])
         await _calib_state(slug, state="failed", error=str(exc)[:600], notes=notes[-40:])
     finally:
-        r = await redis_client.get_redis()
-        if await r.get(f"ptz:lock:{slug}") == _CALIB_HOLDER:
-            await r.delete(f"ptz:lock:{slug}")
+        await ptz_control.release_system(slug, "calibration")
         _calibrations.pop(slug, None)
 
 
@@ -1599,12 +1596,10 @@ async def _run_calibration(camera_id: uuid.UUID, slug: str, by: str) -> None:
 @router.get("/ptz/settings", dependencies=_can_history)
 async def ptz_settings(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """How long movement history is kept, and how much room it takes now (so an admin can see it growing)."""
-    from sqlalchemy import text
     sizes: dict[str, Optional[int]] = {}
     for table in ("ptz_position_log", "ptz_patrol_events"):
         try:
-            sizes[table] = int((await db.execute(text("SELECT pg_total_relation_size(CAST(:t AS regclass))"),
-                                               {"t": table})).scalar() or 0)
+            sizes[table] = await ptz_store.relation_size(db, table)
         except Exception:                               # noqa: BLE001 — table absent (extension off): unknown
             await db.rollback()
             sizes[table] = None
@@ -1618,7 +1613,7 @@ async def put_ptz_settings(body: dict, request: Request, db: AsyncSession = Depe
     effect at the next hourly prune."""
     from ..models import PtzSettings
     history = ptz_track.clean_retention((body or {}).get("history"))
-    row = await db.get(PtzSettings, 1)
+    row = await ptz_store.settings_row(db)
     if row is None:
         row = PtzSettings(id=1)
         db.add(row)
@@ -1652,11 +1647,10 @@ async def _queue_items() -> list[dict]:
 
 
 async def _queue_camera(camera_id: str) -> Optional[Camera]:
-    from sqlalchemy import select
 
     from ..db import AsyncSessionLocal
     async with AsyncSessionLocal() as db:
-        return (await db.execute(select(Camera).where(Camera.id == uuid.UUID(camera_id)))).scalar_one_or_none()
+        return await ptz_store.camera_or_none(db, uuid.UUID(camera_id))
 
 
 async def _queue_runner() -> None:
@@ -1677,7 +1671,13 @@ async def _queue_runner() -> None:
             if cam is None or not ptz_control.is_capable(cam.ptz_capabilities or {}):
                 continue
             holder = await ptz_control.current_holder(cam.slug)
-            if holder and holder != _CALIB_HOLDER:
+            if not holder or holder == _CALIB_HOLDER:
+                try:
+                    await _hold(cam.slug)
+                    holder = None
+                except ptz_control.Preempted as exc:    # taken between the look and the hold
+                    holder = exc.holder
+            if holder:
                 if item.get("tries", 0) < 1:            # someone is steering it: try again at the end, once
                     await r.rpush(_QUEUE_KEY, json.dumps({**item, "tries": item.get("tries", 0) + 1}))
                     await _calib_state(cam.slug, state="queued", step=None, error=None,
@@ -1686,7 +1686,6 @@ async def _queue_runner() -> None:
                     await _calib_state(cam.slug, state="failed",
                                        error=f"skipped — {holder} was controlling the camera both times")
                 continue
-            await _hold(cam.slug)
             await _calib_state(cam.slug, state="running", step="starting", error=None, note=None, by=item["by"],
                                started_at=datetime.now(timezone.utc).isoformat())
             task = asyncio.create_task(_run_calibration(cam.id, cam.slug, item["by"]))
@@ -1723,7 +1722,6 @@ async def calibration_queue() -> dict[str, Any]:
 async def enqueue_calibrations(body: dict, request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Add cameras ({"camera_ids": [...]}) to the end of the queue — skipping any already queued or running."""
     import json
-    from sqlalchemy import select
 
     from .. import redis_client
     ids = [str(i) for i in (body or {}).get("camera_ids") or []][:500]
@@ -1731,7 +1729,7 @@ async def enqueue_calibrations(body: dict, request: Request, db: AsyncSession = 
         wanted = [uuid.UUID(i) for i in ids]
     except ValueError:
         raise HTTPException(422, detail="camera_ids must be camera UUIDs")
-    cams = (await db.execute(select(Camera).where(Camera.id.in_(wanted)))).scalars().all() if wanted else []
+    cams = await ptz_store.cameras_in(db, wanted) if wanted else []
     by_id = {c.id: c for c in cams}
     queued = {i["camera_id"] for i in await _queue_items()}
     running = {slug for slug, t in _calibrations.items() if not t.done()}
@@ -1764,7 +1762,6 @@ async def clear_calibration_queue(request: Request, db: AsyncSession = Depends(g
     """Take one camera (camera_id) or every camera off the queue; include_running also stops the one running
     (it puts its camera back where it was, as a finished calibration does)."""
     import json
-    from sqlalchemy import select
 
     from .. import redis_client
     r = await redis_client.get_redis()
@@ -1775,8 +1772,7 @@ async def clear_calibration_queue(request: Request, db: AsyncSession = Depends(g
             await r.lrem(_QUEUE_KEY, 1, raw)
             removed.append(item["camera_id"])
     if removed:
-        rows = (await db.execute(select(Camera.id, Camera.slug).where(
-            Camera.id.in_([uuid.UUID(x) for x in removed])))).all()
+        rows = await ptz_store.slugs_for(db, [uuid.UUID(x) for x in removed])
         for _cid, slug in rows:
             await _calib_state(slug, state="cancelled", step=None, error=None, note="taken off the queue")
     stopped = None
@@ -1810,7 +1806,10 @@ async def start_calibration(
         raise HTTPException(409, detail="Someone is controlling this camera right now — try when they are done")
     principal = await get_principal(request)
     by = ptz_control.holder_id(principal)
-    await _hold(camera.slug)
+    try:
+        await _hold(camera.slug)
+    except ptz_control.Preempted:                       # taken between the look above and the hold
+        raise HTTPException(409, detail="Someone is controlling this camera right now — try when they are done")
     await _calib_state(camera.slug, state="running", step="starting", error=None, by=by,
                        started_at=datetime.now(timezone.utc).isoformat())
     _calibrations[camera.slug] = asyncio.create_task(_run_calibration(camera.id, camera.slug, by))

@@ -1,2 +1,13 @@
-aiomqtt>=2.3,<3
-pyserial>=3.5,<4
+# Pinned exactly, like nvr. The file used to give ranges
+# (aiomqtt>=2.3,<3 and pyserial>=3.5,<4), so two builds a month apart could
+# install different code while CI's `pinned` job called this service pinned.
+# These are the versions those ranges resolved to in this image's own base
+# (python:3.12-slim) on 2026-11-15, and the suite passes on them.
+#
+# paho-mqtt is aiomqtt's one dependency. It is listed so the whole install is
+# fixed, not only the two packages the code imports.
+#
+# Bump through the weekly Dependabot pull request (.github/dependabot.yml).
+aiomqtt==2.5.1
+paho-mqtt==2.2.0
+pyserial==3.5

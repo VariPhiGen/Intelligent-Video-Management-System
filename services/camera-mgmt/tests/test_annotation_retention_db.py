@@ -90,7 +90,7 @@ def _session(fn):
 
 
 def _adopt():
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
 
     async def go(s):
         return await annotation_store.adopt_orphans(s)
@@ -123,14 +123,14 @@ def migrated():
             await conn.close()
     if _run(_count()):
         pytest.skip("ANNOTATIONS_TEST_DB is not empty; refusing to migrate it")
-    command.upgrade(_cfg(), "048")
+    command.upgrade(_cfg(), "head")
     yield
 
 
 @pytest.fixture
 def nvr(migrated, monkeypatch):
     """Records what the sweep asked the NVR to delete, and can refuse."""
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
 
     state = {"deleted": [], "ok": True}
 
@@ -152,7 +152,7 @@ def nvr(migrated, monkeypatch):
 
 
 def _purge():
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
 
     async def go(s):
         return await annotation_store.purge_expired(s)
@@ -224,7 +224,7 @@ def test_the_file_goes_before_the_row(migrated, nvr):
 
 
 def test_one_stuck_file_does_not_block_the_rest(migrated, nvr, monkeypatch):
-    from backend.services import annotation_store
+    from backend.services.annotations import annotation_store
     stuck = _seed(expires_at=_ago(minutes=1))
     fine = _seed(expires_at=_ago(minutes=1))
 

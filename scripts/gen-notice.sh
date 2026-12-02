@@ -36,22 +36,34 @@
 # Usage:
 #   scripts/gen-notice.sh            # regenerate THIRD-PARTY-NOTICES.md
 #   scripts/gen-notice.sh --check    # CI: fail if the file is stale or unsafe
+#
+# IMAGE_PREFIX (default variphi-vms-) names the images to read. CI sets its own
+# per-run prefix, because variphi-vms-* are the tags a deployed appliance runs:
+# a CI build under them, on a runner box that also hosts a VMS, would replace
+# that appliance's images. The prefix never reaches the output, which names
+# each image by its service alone.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 OUT="THIRD-PARTY-NOTICES.md"
 MODE="${1:-}"
-# Every image this repository publishes. Six services ship; all six are here.
+# Every image this repository publishes. Eight services ship; all eight are here.
 # `frames`, `analytics` and `smartsearch` are tier 1 — none of them is listed in
 # .publicignore — so their dependencies are distributed and must be attributed.
-IMAGES=(
-  variphi-vms-api
-  variphi-vms-nvr
-  variphi-vms-motion
-  variphi-vms-frames
-  variphi-vms-analytics       # ultralytics: AGPL-3.0. See detector.py's header.
-  variphi-vms-smartsearch     # open_clip_torch -> torch
+# `mqtt-modbus` and `device-gateway` sit behind compose profiles but are tier 1
+# too; they were missing until 2026-12-02, which left pyserial unattributed.
+IMAGE_PREFIX="${IMAGE_PREFIX:-variphi-vms-}"
+SERVICES=(
+  api
+  nvr
+  motion
+  frames
+  analytics       # ultralytics: AGPL-3.0. See detector.py's header.
+  smartsearch     # open_clip_torch -> torch
+  mqtt-modbus     # pyserial
+  device-gateway  # standard library only; its Debian base still counts
 )
+IMAGES=("${SERVICES[@]/#/${IMAGE_PREFIX}}")
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 
 say()  { printf '   %s\n' "$*" >&2; }
@@ -328,7 +340,7 @@ done
 if [ "${#missing[@]}" -gt 0 ]; then
   printf '\n' >&2
   say "Build them first, then re-run:"
-  say "    ./vms build ${missing[*]//variphi-vms-/}"
+  say "    ./vms build ${missing[*]//${IMAGE_PREFIX}/}"
   die "${#missing[@]} shipped image(s) not built — refusing to write a partial attribution file"
 fi
 assert_no_nonfree
@@ -337,7 +349,7 @@ head_ "Collecting"
 : > "$WORK/all.tsv"
 for img in "${IMAGES[@]}"; do
   have_image "$img" || continue
-  short="${img#variphi-vms-}"
+  short="${img#"${IMAGE_PREFIX}"}"
   debian_components "$img" | awk -v i="$short" -F'\t' '{print "deb\t"$1"\t"$2"\t"$3"\t"i}' >> "$WORK/all.tsv"
   python_components "$img" | awk -v i="$short" -F'\t' '{print "pip\t"$1"\t"$2"\t"$3"\t"i}' >> "$WORK/all.tsv"
   say "$short: $(grep -c "	${short}$" "$WORK/all.tsv" || true) components so far"

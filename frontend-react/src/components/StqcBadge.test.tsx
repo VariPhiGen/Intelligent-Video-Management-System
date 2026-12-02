@@ -18,11 +18,18 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { StqcBadge, daysUntil, stqcDisplay } from './StqcBadge';
 
-/** An ISO date `days` from today, so these tests do not expire. */
+/** An ISO date `days` from today, so these tests do not expire.
+ *
+ *  "Today" is the LOCAL calendar date, the one `daysUntil` counts from. This
+ *  used the UTC date, which is yesterday for the first 5½ hours of an Indian
+ *  day: every count came out one short, and the suite failed from 00:00 to
+ *  05:30 IST. Nobody saw it while CI ran on UTC runners; it surfaced on
+ *  2026-11-16, the first night the suite ran on a runner set to IST. */
 function isoIn(days: number): string {
   const d = new Date();
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
+  d.setDate(d.getDate() + days);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 const camera = (status: string, validUntil: string | null = null) =>

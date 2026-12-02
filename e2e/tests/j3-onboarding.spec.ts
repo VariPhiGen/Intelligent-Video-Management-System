@@ -55,8 +55,10 @@ test.describe('J3 · camera onboarding', () => {
     await login(page, 'admin');
     await page.goto('/#/cameras/add');
 
-    const start = page.getByRole('button', { name: /Start auto-discovery/i })
-      .or(page.getByRole('button', { name: /Scan again/i }));
+    // Exact names: "Find cameras" is also the start of the method card
+    // "Find cameras on the network", which a substring match would pick up.
+    const start = page.getByRole('button', { name: 'Find cameras', exact: true })
+      .or(page.getByRole('button', { name: 'Scan again', exact: true }));
     await expect(start.first()).toBeVisible({ timeout: 30_000 });
     await start.first().click();
 
@@ -64,7 +66,8 @@ test.describe('J3 · camera onboarding', () => {
     await expect(page.getByText(/cameras? found/i).first())
       .toBeVisible({ timeout: 120_000 });
 
-    await page.getByRole('button', { name: /Continue/i }).click();
+    // After a scan, step 1's Continue is named for what comes next.
+    await page.getByRole('button', { name: /Set credentials/i }).click();
 
     // Step 2 lists what the sweep found, before any credential is offered.
     await expect(page.getByText(/Username \(apply to all\)/i))
@@ -148,8 +151,11 @@ test.describe('J3 · camera onboarding', () => {
 
     // The four discovery methods are cards, not tabs; the manual one is chosen
     // by the label an operator reads.
-    await page.getByText('Manual IP / RTSP').first().click();
+    await page.getByRole('button', { name: /Enter an IP or stream URL/ }).first().click();
 
+    // A bare IP offers Find camera; exact, or the "Find cameras on the
+    // network" card matches too.
+    await expect(page.getByRole('button', { name: 'Find camera', exact: true })).toBeVisible();
     const url = cameraRtspUrl('one');
     await page.getByPlaceholder(/rtsp:\/\/192\.168/).fill(url);
     await page.getByPlaceholder(/auto-named if left blank/).fill('E2E Front Gate');
@@ -158,7 +164,8 @@ test.describe('J3 · camera onboarding', () => {
     await page.getByLabel(/Lawful basis/i).selectOption(LAWFUL_BASIS)
       .catch(async () => { await page.locator('select').first().selectOption(LAWFUL_BASIS); });
     await page.getByPlaceholder(/Why this camera records/).fill('E2E perimeter monitoring');
-    await page.getByRole('button', { name: /Add camera/i }).click();
+    // Exact: the CSV card reads "Add cameras from a spreadsheet".
+    await page.getByRole('button', { name: 'Add camera', exact: true }).click();
 
     // The product-level outcome: it is in the inventory, by the name given.
     await page.goto('/#/cameras');

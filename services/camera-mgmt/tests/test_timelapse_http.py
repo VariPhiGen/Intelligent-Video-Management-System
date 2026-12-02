@@ -134,7 +134,8 @@ class TestPhase3:
         assert r.status_code == 200 and r.json()["days"][0]["frame_id"] == 7
 
     async def test_presets_need_manage_not_ptz_control(self, client, mint, monkeypatch):
-        from backend.services import onvif_ptz, ptz_control
+        from backend.services.onvif import onvif_ptz
+        from backend.services.ptz import ptz_control
 
         async def target(slug):
             return ("10.0.0.5", 80, "u", "p", None)
@@ -149,7 +150,7 @@ class TestPhase3:
         assert r.status_code == 200 and r.json() == {"presets": [{"token": "1", "name": "Tower"}]}
 
     async def test_presets_without_credentials_is_a_plain_409(self, client, mint, monkeypatch):
-        from backend.services import ptz_control
+        from backend.services.ptz import ptz_control
 
         async def none(slug):
             return None

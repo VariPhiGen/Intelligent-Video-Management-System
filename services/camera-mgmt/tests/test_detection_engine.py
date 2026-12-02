@@ -22,8 +22,9 @@ import pytest
 from conftest import StubSession
 from backend.config import settings
 from backend.models import CameraStage
-from backend.services import analytics_client, deepstream, deepstream_client, detection_engine
-from backend.services import frames_client, timeline
+from backend.services.analytics import analytics_client, deepstream, deepstream_client, detection_engine
+from backend.services.analytics import frames_client
+from backend.services import timeline
 
 KEY = {"X-Internal-Key": "test-internal-key"}
 NOW = datetime(2026, 9, 25, 12, 0, tzinfo=timezone.utc)

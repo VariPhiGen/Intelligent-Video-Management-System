@@ -5,14 +5,19 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import ValidationError
-from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from ..db import get_db
 from ..crypto import encrypt, decrypt
-from ..models import EventDestination, EventSubscription, EventDelivery, EventOutbox, EventIntegrationSettings, Camera, AlertRule, AnalyticsActivityType
+from ..models import (
+    EventDestination,
+    EventSubscription,
+    EventIntegrationSettings,
+    Camera,
+)
 from ..security import require_role
 from ..services import audit as audit_svc
 from ..services.event_delivery.schemas import DestinationIn, DestinationPatch, SubscriptionIn, SubscriptionPatch, ControlIn, TestIn, SmtpIn, HostKeyProbeIn, MEDIA_KINDS
+from ..services.event_delivery import admin_store
 from ..services.event_delivery.outbox import destination_snapshot
 from ..services.event_delivery.envelope import build, CameraRef, public_base_url, with_playback
 from ..services.event_delivery.routing import max_age
@@ -33,7 +38,7 @@ def subscription(row):
     return {k:getattr(row,k) for k in ('id','destination_id','name','types','filters','cooldown_s','enabled')}
 
 async def get_row(db,cls,id):
-    row=await db.get(cls,id)
+    row=await admin_store.get(db,cls,id)
     if row is None: raise HTTPException(404,'Not found')
     return row
 
@@ -68,7 +73,7 @@ def validate_destination(data):
         # Never return Pydantic input values: they can contain credentials.
         raise HTTPException(422,reason(exc,'Invalid destination configuration, target or credential')) from None
     cfg=body.config
-    needs=body.kind in ('telegram','slack','sftp') or (body.kind=='webhook' and cfg['auth']!='none') or (body.kind=='kafka' and cfg['security']=='sasl_ssl')
+    needs=body.kind in ('telegram','slack','sftp','labelstudio') or (body.kind=='webhook' and cfg['auth']!='none') or (body.kind=='kafka' and cfg['security']=='sasl_ssl')
     if body.enabled and needs and (not body.secret or not body.secret.get_secret_value()):
         raise HTTPException(422,'A credential is required before enabling this destination')
     if body.enabled and body.kind=='kafka' and cfg['security']=='sasl_ssl' and not cfg.get('username'):
@@ -136,15 +141,13 @@ async def put_settings(body:ControlIn,request:Request,db=Depends(get_db),princip
 
 @router.get('/event-integrations/options')
 async def options(db=Depends(get_db)):
-    cameras=(await db.execute(select(Camera).where(Camera.slug.isnot(None)))).scalars().all()
-    rules=(await db.execute(select(AlertRule))).scalars().all()
-    acts=(await db.execute(select(AnalyticsActivityType))).scalars().all()
+    cameras,rules,acts=await admin_store.options(db)
     return dict(cameras=[dict(id=str(c.id),name=c.name or c.slug) for c in cameras],
         rules=[dict(id=str(r.id),name=r.name) for r in rules],activities=[dict(id=a.key,name=a.label) for a in acts])
 
 @router.get('/event-destinations')
 async def destinations(db=Depends(get_db)):
-    return [public(d) for d in (await db.execute(select(EventDestination).order_by(EventDestination.created_at))).scalars()]
+    return [public(d) for d in await admin_store.destinations(db)]
 
 @router.post('/event-destinations',status_code=201)
 async def create_destination(body:dict,request:Request,db=Depends(get_db),principal=Depends(ADMIN)):
@@ -195,7 +198,7 @@ async def test_destination(id:uuid.UUID,body:TestIn,request:Request,db=Depends(g
     # SFTP test needs its own id; elsewhere the fixed id lets receivers dedupe.
     subject='test' if row.kind!='sftp' else f'test-{uuid.uuid4()}'
     env=build('alert.raised',subject,'alert',cam,now(),now(),dict(rule_name='VMS test notification',severity='info',rule_id='test',event_ids=[]))
-    with_playback(env,public_base_url(await db.get(EventIntegrationSettings,1)))
+    with_playback(env,public_base_url(await admin_store.settings_row(db)))
     target=SimpleNamespace(**destination_snapshot(row))
     # Audit the explicit request before any external side effect. No real frame
     # is sent unless the admin explicitly selected it in this request.
@@ -213,21 +216,22 @@ async def test_destination(id:uuid.UUID,body:TestIn,request:Request,db=Depends(g
 @router.get('/event-destinations/{id}/status')
 async def destination_status(id:uuid.UUID,db=Depends(get_db)):
     row=await get_row(db,EventDestination,id)
-    counts=(await db.execute(select(EventDelivery.state,func.count()).where(EventDelivery.destination_id==id,
-        EventDelivery.created_at>=now()-timedelta(days=1)).group_by(EventDelivery.state))).all()
+    counts=await admin_store.delivery_counts_since(db,id,now()-timedelta(days=1))
     d=dict(counts)
-    queued=(await db.execute(select(func.count()).select_from(EventDelivery).where(EventDelivery.destination_id==id,
-        EventDelivery.state.in_(['pending','sending','retrying'])))).scalar()
+    queued=await admin_store.queued_count(db,id)
     return dict(queued=queued,sent_24h=d.get('sent',0),failed_24h=d.get('failed',0),
         last_success_at=row.last_success_at,last_error_at=row.last_error_at,last_error=row.last_error)
 
 @router.get('/event-subscriptions')
 async def subscriptions(db=Depends(get_db)):
-    return [subscription(s) for s in (await db.execute(select(EventSubscription).order_by(EventSubscription.created_at))).scalars()]
+    return [subscription(s) for s in await admin_store.subscriptions(db)]
 
 @router.post('/event-subscriptions',status_code=201)
 async def create_subscription(body:SubscriptionIn,request:Request,db=Depends(get_db),principal=Depends(ADMIN)):
-    await get_row(db,EventDestination,body.destination_id)
+    dest=await get_row(db,EventDestination,body.destination_id)
+    if dest.kind=='labelstudio':
+        # It takes Quality review rejections only (Administration → Quality review).
+        raise HTTPException(422,'Label Studio destinations receive Quality review rejections only')
     data=body.model_dump(); data['filters']=body.filters.model_dump(mode='json')
     row=EventSubscription(id=uuid.uuid4(),**data); db.add(row)
     await save(db,request,principal,'event_subscription.created',row.id)
@@ -253,11 +257,7 @@ async def delete_subscription(id:uuid.UUID,request:Request,db=Depends(get_db),pr
 @router.get('/event-deliveries')
 async def deliveries(destination:uuid.UUID|None=None,state:str|None=None,before:int|None=None,
     limit:int=Query(50,ge=1,le=200),db=Depends(get_db)):
-    q=select(EventDelivery,EventOutbox,EventDestination.name).join(EventOutbox,EventDelivery.outbox_seq==EventOutbox.seq).join(EventDestination,EventDelivery.destination_id==EventDestination.id)
-    if destination: q=q.where(EventDelivery.destination_id==destination)
-    if state: q=q.where(EventDelivery.state==state)
-    if before is not None: q=q.where(EventDelivery.id<before)
-    rows=(await db.execute(q.order_by(EventDelivery.id.desc()).limit(limit+1))).all()
+    rows=await admin_store.deliveries(db,destination=destination,state=state,before=before,limit=limit+1)
     items=[]
     for d,e,name in rows[:limit]:
         items.append({**{k:getattr(d,k) for k in ('id','destination_id','state','attempts','last_error','provider_ref','media','created_at','sent_at','subscription_ids','deadline_at')},
@@ -266,7 +266,7 @@ async def deliveries(destination:uuid.UUID|None=None,state:str|None=None,before:
 
 @router.post('/event-deliveries/{id}/retry')
 async def retry_delivery(id:int,request:Request,db=Depends(get_db),principal=Depends(ADMIN)):
-    row=(await db.execute(select(EventDelivery).where(EventDelivery.id==id).with_for_update())).scalar_one_or_none()
+    row=await admin_store.delivery_for_update(db,id)
     if row is None: raise HTTPException(404,'Not found')
     if row.state not in ('failed','expired'): raise HTTPException(409,'Only failed or expired deliveries can be retried')
     dest=await get_row(db,EventDestination,row.destination_id)

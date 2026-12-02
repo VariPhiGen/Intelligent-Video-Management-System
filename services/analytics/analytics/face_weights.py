@@ -1,3 +1,14 @@
+# ===========================================================================
+# GENERATED COPY - DO NOT EDIT.
+#
+# Source: services/smartsearch/index/face_weights.py
+# Sync:   python3 scripts/sync_shared.py   (--check verifies, and CI should)
+#
+# Edits here are silently destroyed on the next sync. More to the point, they
+# would recreate the exact duplication this replaced: two motion
+# implementations that agreed until one of them was tuned. If this file needs
+# to change, change the source and re-run the sync.
+# ===========================================================================
 """face_weights.py — fetch the OpenCV Zoo face models on first use.
 
 WHY THIS EXISTS. Every other model on this appliance arrives on its own:

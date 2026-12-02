@@ -140,7 +140,7 @@ condition of retained notices and were written for specification texts rather
 than for software. Modifying them bought a convenience that could be had
 elsewhere.
 
-It is now had elsewhere. backend/services/onvif_wsdl_transport.py maps the
+It is now had elsewhere. backend/services/onvif/onvif_wsdl_transport.py maps the
 upstream URLs onto these files inside zeep's Transport.load(), which is the only
 layer where it can be done at all: zeep fetches import bytes itself rather than
 handing URLs to lxml, so neither an XML Catalog nor an lxml resolver ever sees

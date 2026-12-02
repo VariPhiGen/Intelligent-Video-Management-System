@@ -1,4 +1,4 @@
-"""Unit tests for Smart Search erasure (backend/services/smartsearch_client.py).
+"""Unit tests for Smart Search erasure (backend/services/search/smartsearch_client.py).
 
 Erasure is the one call in this module whose failure mode is a false legal
 statement rather than a degraded feature, so what is pinned here is mostly the
@@ -21,7 +21,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.config import settings  # noqa: E402
-from backend.services import smartsearch_client as sc  # noqa: E402
+from backend.services.search import smartsearch_client as sc  # noqa: E402
 
 
 @pytest.fixture

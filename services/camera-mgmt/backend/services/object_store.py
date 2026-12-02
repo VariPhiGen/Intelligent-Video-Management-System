@@ -11,7 +11,7 @@ reserved for in migration 041.
 WHAT DOES NOT GO HERE. The `live` picture stays in its row. It is one per
 session, replaced every 30 seconds, and never read once the next one lands;
 putting it here would be ~2,880 PUT/DELETE pairs per camera per day for an
-object with a 30-second life. See services/heatmaps.py.
+object with a 30-second life. See services/heatmaps/heatmaps.py.
 
 BOTO3, NOT A MINIO CLIENT. boto3 is already a dependency (services/s3_upload.py
 mirrors datasets with it), MinIO speaks S3, and using one client means one set

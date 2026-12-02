@@ -31,9 +31,8 @@ import { HistoryPanel } from '@/pages/ptz/HistoryPanel';
 import { PresetsPanel } from '@/pages/ptz/PresetsPanel';
 import { AimPanel } from '@/pages/ptz/AimPanel';
 import {
-  HOME_TOKEN, anglesText, forgetCalibration, positionLabel, ptzApi, useZoomText, viewLabel,
-  type PtzAngles, type PtzCalibration, type PtzCalibrationRun, type PtzCentreCheck, type PtzPosition, type PtzStatus,
-  type PtzView,
+  HOME_TOKEN, anglesText, forgetCalibration, positionLabel, ptzApi, usePtzState, useZoomText, viewLabel,
+  type PtzCalibration, type PtzCalibrationRun, type PtzCentreCheck, type PtzPosition, type PtzView,
 } from '@/lib/ptz';
 // Optional extensions add PTZ panels (the patrols extension: editor + run log). The core names none of them.
 import { ExtensionSlot } from '@/extensions';
@@ -96,9 +95,11 @@ export function PtzTab({ camera, onRefresh }: { camera: Camera; onRefresh?: () =
   const [speed, setSpeed] = useState(0.6);
   const [presets, setPresets] = useState<PtzPreset[] | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [status, setStatus] = useState<PtzStatus | null>(null);
-  const [angles, setAngles] = useState<PtzAngles | null>(null);
-  const [homeKnown, setHomeKnown] = useState(false);
+  // The camera's status is shared with the pad (usePtzState): one poll, and a remount starts from it.
+  const { reply } = usePtzState(camera.id);
+  const status = reply?.status ?? null;
+  const angles = reply?.angles ?? null;
+  const homeKnown = !!reply?.home_known;
   const zoomFmt = useZoomText(camera.id, camera.ptz);
   const [position, setPosition] = useState<PtzPosition | null>(null);
   const [view, setView] = useState<PtzView | null>(null);
@@ -137,16 +138,10 @@ export function PtzTab({ camera, onRefresh }: { camera: Camera; onRefresh?: () =
   }, [camera.id, toast]);
   useEffect(() => { void loadPresets(); }, [loadPresets]);
 
-  // Position, polled while the tab is open (advisory: a camera that faults on GetStatus still drives fine).
+  // Where it points (preset / moving), polled while the tab is open; GetStatus itself is usePtzState's.
   useEffect(() => {
     let alive = true;
     const poll = () => {
-      ptzApi.status(camera.id).then(r => {
-        if (!alive) return;
-        setStatus(r.status);
-        setAngles(r.angles ?? null);
-        setHomeKnown(!!r.home_known);
-      }).catch(() => { if (alive) setStatus(null); });
       ptzApi.position(camera.id).then(r => { if (alive) { setPosition(r.position); setView(r.view ?? null); } }).catch(() => {});
     };
     void poll();
@@ -183,7 +178,7 @@ export function PtzTab({ camera, onRefresh }: { camera: Camera; onRefresh?: () =
       {wide ? (
         <div className="d-hint" style={{ marginBottom: 12 }}>
           {canPtz
-            ? 'Click the picture to centre on a spot, drag a box to zoom into it, right-click to zoom out, scroll to zoom — or hold a direction on the pad.'
+            ? 'Click the picture to centre on a spot, drag a box to zoom into it, right-click to zoom out, Ctrl/⌘ + scroll to zoom — or hold a direction on the pad.'
             : 'Your role can see this camera’s PTZ configuration but not move it — PTZ control is a separate permission.'}
         </div>
       ) : null}
@@ -290,7 +285,7 @@ export function PtzTab({ camera, onRefresh }: { camera: Camera; onRefresh?: () =
                 <CapRow label="Zoom" on={status?.zoom != null}
                         detail={status?.zoom != null ? `${zoomFmt(status.zoom)} (${num(status.zoom)})` : num(status?.zoom)} />
                 {angles && <div style={{ fontSize: 11.5, color: 'var(--text2)', marginTop: 4 }}>{anglesText(angles)}</div>}
-                {status === null && <div style={{ fontSize: 11, color: 'var(--dim)', marginTop: 4 }}>This camera does not report its position.</div>}
+                {reply && status === null && <div style={{ fontSize: 11, color: 'var(--dim)', marginTop: 4 }}>This camera does not report its position.</div>}
               </div>
             </div>
           )}

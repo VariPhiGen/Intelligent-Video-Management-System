@@ -46,7 +46,7 @@ from index.frame_boxes import clean as clean_frame_boxes
 from index.models import ModelPool
 from index.pipeline import ObservationInput
 from index.domains import CAMERA_DOMAINS, DOMAINS, FACE, is_domain
-from index.faces import MAX_QUERY_PHOTOS, fuse
+from index.face_search import MAX_QUERY_PHOTOS, fuse
 from index.queries import EncoderUnavailable, PERSON, VEHICLES, QueryService
 from index.store import Store
 

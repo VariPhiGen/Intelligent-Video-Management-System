@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.services import heatmaps
+from backend.services.heatmaps import heatmaps
 
 HEAT = {"type": "Heatmap_overlay", "regions": [],
         "params": {"classes_for_heatmap": ["person"], "intensity": 1.0, "radius": 40,

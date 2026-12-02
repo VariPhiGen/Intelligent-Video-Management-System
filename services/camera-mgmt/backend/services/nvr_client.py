@@ -641,13 +641,13 @@ async def fetch_snapshot(slug: str, at_iso: str,
     The reason is what lets the sampler tell a recording gap ("gap") apart from
     an appliance that could not deliver ("timeout", "unreachable", "refused",
     "empty"). Returning a bare None for both is how a busy box gets reported to
-    an operator as missing footage — see services/dataset_build.collect_frames.
+    an operator as missing footage — see services/datasets/dataset_build.collect_frames.
 
     NONE IS THE NORMAL ANSWER, NOT AN ERROR. Recordings have gaps — a camera
     drop, an NVR restart, retention grooming the front of a window — and the
     sampler counts them rather than aborting. Only a caller that gets None for
     *every* timestamp has a real problem, and that is the sampler's own
-    judgement to make (see services/dataset_build.py).
+    judgement to make (see services/datasets/dataset_build.py).
 
     Raises nothing: transport failures and refusals are logged and reported as
     None, because a dataset run must survive a flaky NVR the same way it

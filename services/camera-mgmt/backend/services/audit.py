@@ -30,7 +30,7 @@ from typing import Any, Optional
 
 import structlog
 from fastapi import Request
-from sqlalchemy import select, text
+from sqlalchemy import Text, func, or_, select, text
 
 from ..config import settings
 from ..db import AsyncSessionLocal
@@ -425,3 +425,47 @@ async def keycloak_events_loop() -> None:
         except Exception as exc:  # noqa: BLE001
             log.warning("audit.kc_loop_error", error=str(exc))
         await asyncio.sleep(interval)
+
+
+# ── Reading the log (routers/audit.py) ─────────────────────────────────────
+
+def _apply_filters(stmt, q, action, actor, since, until):
+    if q:
+        like = f"%{q}%"
+        stmt = stmt.where(
+            or_(
+                AuditLog.actor.ilike(like),
+                AuditLog.action.ilike(like),
+                AuditLog.target.ilike(like),
+                func.cast(AuditLog.detail, Text).ilike(like),
+            )
+        )
+    if action:
+        stmt = stmt.where(AuditLog.action == action)
+    if actor:
+        stmt = stmt.where(AuditLog.actor == actor)
+    if since:
+        stmt = stmt.where(AuditLog.ts >= since)
+    if until:
+        stmt = stmt.where(AuditLog.ts <= until)
+    return stmt
+
+
+async def search(db, q, action, actor, since, until, *, limit: int, offset: int):
+    """(total matching, one newest-first page) for the audit viewer."""
+    base = _apply_filters(select(AuditLog), q, action, actor, since, until)
+    total = (
+        await db.execute(select(func.count()).select_from(base.subquery()))
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            base.order_by(AuditLog.id.desc()).limit(limit).offset(offset)
+        )
+    ).scalars().all()
+    return total, rows
+
+
+async def export_rows(db, q, action, actor, since, until):
+    """Every matching entry, oldest first — the order the hash chain runs in."""
+    stmt = _apply_filters(select(AuditLog), q, action, actor, since, until)
+    return (await db.execute(stmt.order_by(AuditLog.id.asc()))).scalars().all()

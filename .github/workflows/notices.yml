@@ -42,9 +42,10 @@ jobs:
   # ── Cheap reminder — seconds, no images built ─────────────────────────────
   remind:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    # Runner chosen by CI_RUNS_ON; see "WHERE IT RUNS" in tests.yml.
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -57,7 +58,11 @@ jobs:
           changed=$(git diff --name-only "${base}...HEAD" || true)
 
           # Files that can change what a published image contains.
-          deps=$(printf '%s\n' "$changed" | grep -E \
+          # Not e2e/: its fixtures (synthetic cameras, the ONVIF simulator, the
+          # webhook receiver) are test-stack images that are never published,
+          # so they cannot change what the notices describe. `verify` below
+          # builds the eight shipped images only, which is the same boundary.
+          deps=$(printf '%s\n' "$changed" | grep -v '^e2e/' | grep -E \
             'Dockerfile|requirements\.txt$|package-lock\.json$|package\.json$' || true)
 
           if [ -z "$deps" ]; then
@@ -121,7 +126,7 @@ jobs:
           Regenerate it (requires Docker and ALL the shipped images — the
           generator refuses to write a partial file if any is missing):
 
-              ./vms build api nvr motion frames analytics smartsearch
+              ./vms --profile modbus --profile gateway build api nvr motion frames analytics smartsearch mqtt-modbus device-gateway
               scripts/gen-notice.sh
 
           If the regenerated file is genuinely identical, commit nothing and say
@@ -132,11 +137,24 @@ jobs:
   # ── The real verification — builds what would actually ship ───────────────
   verify:
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    # Runner chosen by CI_RUNS_ON; see "WHERE IT RUNS" in tests.yml.
+    #
+    # NEVER THE APPLIANCE'S TAGS. This job was hosted-only until 2026-11-17
+    # because it built variphi-vms-api, -nvr and so on: the names a deployed
+    # appliance runs, which a self-hosted box may also host. Hosted, it then
+    # stopped running at all once Actions minutes ran out (the weekly run of
+    # 2026-11-16 was refused for billing). It now builds under a prefix of its
+    # own run, which gen-notice.sh reads through IMAGE_PREFIX, and removes the
+    # images afterwards. tests/test_workflows.py keeps the appliance's tags out.
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    env:
+      IMAGE_PREFIX: notices-ci-${{ github.run_id }}-${{ github.run_attempt }}-
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # ALL SIX SHIPPED IMAGES. This built three until 2026-09-09, which meant
+      # ALL EIGHT SHIPPED IMAGES. mqtt-modbus and device-gateway joined on
+      # 2026-12-02: tier 1 behind compose profiles, and missing from both
+      # lists until then. This built three until 2026-09-09, which meant
       # the "real" verification was blind to exactly the same services
       # gen-notice.sh was: analytics (ultralytics, AGPL-3.0), frames and
       # smartsearch (torch). A check that shares the generator's blind spot
@@ -146,12 +164,14 @@ jobs:
       - name: Build the service images
         run: |
           set -euo pipefail
-          docker build -t variphi-vms-api         -f services/camera-mgmt/Dockerfile.backend .
-          docker build -t variphi-vms-nvr         -f services/nvr/Dockerfile         services/nvr
-          docker build -t variphi-vms-motion      -f services/motion/Dockerfile      services/motion
-          docker build -t variphi-vms-frames      -f services/frames/Dockerfile      services/frames
-          docker build -t variphi-vms-analytics   -f services/analytics/Dockerfile   services/analytics
-          docker build -t variphi-vms-smartsearch -f services/smartsearch/Dockerfile services/smartsearch
+          docker build -t "${IMAGE_PREFIX}api"         -f services/camera-mgmt/Dockerfile.backend .
+          docker build -t "${IMAGE_PREFIX}nvr"         -f services/nvr/Dockerfile         services/nvr
+          docker build -t "${IMAGE_PREFIX}motion"      -f services/motion/Dockerfile      services/motion
+          docker build -t "${IMAGE_PREFIX}frames"      -f services/frames/Dockerfile      services/frames
+          docker build -t "${IMAGE_PREFIX}analytics"   -f services/analytics/Dockerfile   services/analytics
+          docker build -t "${IMAGE_PREFIX}smartsearch" -f services/smartsearch/Dockerfile services/smartsearch
+          docker build -t "${IMAGE_PREFIX}mqtt-modbus" -f services/mqtt-modbus/Dockerfile services/mqtt-modbus
+          docker build -t "${IMAGE_PREFIX}device-gateway" -f services/device-gateway/Dockerfile services/device-gateway
 
       # gen-notice.sh refuses outright if any image carries an ffmpeg built
       # --enable-nonfree. That is not an attribution problem: such a binary
@@ -168,7 +188,13 @@ jobs:
             echo "::warning::THIRD-PARTY-NOTICES.md drifted from a fresh build."
             git diff --stat -- THIRD-PARTY-NOTICES.md
             echo "--- first 60 lines of the diff ---"
-            git diff -- THIRD-PARTY-NOTICES.md | head -60
+            # Through a file, not `git diff | head`. head exits after 60 lines,
+            # git is then killed by SIGPIPE (exit 141), and `pipefail` makes
+            # that the step's status. So this step, which only reports, failed
+            # the job on exactly the runs it exists for — a diff longer than
+            # the pipe buffer — and the artifact upload below never ran.
+            git diff -- THIRD-PARTY-NOTICES.md > "${RUNNER_TEMP}/notices.diff"
+            head -60 "${RUNNER_TEMP}/notices.diff"
           fi
 
       - name: Flag components with no determinable licence
@@ -187,10 +213,19 @@ jobs:
           # be silent either.
           [ "${n}" -eq 0 ] || echo "::warning::${n} component(s) have no determinable licence — resolve before publishing"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: third-party-notices
           path: |
             NOTICE
             THIRD-PARTY-NOTICES.md
           if-no-files-found: error
+
+      # Always, so a failed build or a stale file still leaves the box clean.
+      # Eight images with torch in three of them: several GB per run otherwise.
+      - name: Remove the images
+        if: always()
+        run: |
+          for svc in api nvr motion frames analytics smartsearch mqtt-modbus device-gateway; do
+            docker rmi "${IMAGE_PREFIX}${svc}" || true
+          done

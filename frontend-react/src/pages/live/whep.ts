@@ -14,7 +14,9 @@
  * on an on-prem box.
  *
  * The caller owns the <video>; this attaches a MediaStream to it and resolves
- * once the peer connection reaches `connected`. Any failure — HTTP error, SDP
+ * once the peer connection reaches `connected`. Connected is NOT "showing a
+ * picture" — useHls.ts waits for the first decoded frame before trusting the
+ * session (see docs/features/live-webrtc-first-frame.md). Any failure — HTTP error, SDP
  * problem, ICE never connecting within the timeout — rejects, and the caller
  * falls back to HLS. `close()` tears down the peer and tells mediamtx to drop
  * the session (DELETE on the resource URL) so a re-attach does not leak a
@@ -27,6 +29,30 @@ const CONNECT_TIMEOUT_MS = 4000;     // no connection by here → fall back to H
 export interface WhepSession {
   pc: RTCPeerConnection;
   close: () => void;
+  /** The video codec the answer settled on ('H264', 'H265', 'VP8', …), upper-cased, or null when the answer names
+   *  none. A connected session is not proof of a picture: a browser may accept H.265 and then decode nothing, so the
+   *  caller watches for the first frame and uses this only to say WHY there was none. */
+  videoCodec: string | null;
+}
+
+/**
+ * The codec of the first video payload in an SDP answer — the one the sender will use. Pure, for testing.
+ *
+ * An answer's `m=video` line lists the accepted payload types in preference order and each has an
+ * `a=rtpmap:<pt> <codec>/<clock>` line in the same section. Only the video section is read: an audio rtpmap for the
+ * same payload number must not be mistaken for it.
+ */
+export function negotiatedVideoCodec(sdp: string): string | null {
+  const lines = sdp.split(/\r?\n/);
+  const start = lines.findIndex(l => l.startsWith('m=video '));
+  if (start < 0) return null;
+  const pt = lines[start].trim().split(/\s+/)[3];
+  if (!pt) return null;
+  for (let i = start + 1; i < lines.length && !lines[i].startsWith('m='); i++) {
+    const m = /^a=rtpmap:(\d+)\s+([^/\s]+)/.exec(lines[i]);
+    if (m && m[1] === pt) return m[2].toUpperCase();
+  }
+  return null;
 }
 
 function waitIceGathering(pc: RTCPeerConnection): Promise<void> {
@@ -122,7 +148,7 @@ export async function attachWhep(video: HTMLVideoElement, url: string): Promise<
 
     await connected;
     minimiseLatency();
-    return { pc, close };
+    return { pc, close, videoCodec: negotiatedVideoCodec(answer) };
   } catch (err) {
     close();
     throw err;

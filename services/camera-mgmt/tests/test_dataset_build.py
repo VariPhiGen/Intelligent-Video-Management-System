@@ -15,7 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.services import dataset_build as db  # noqa: E402
+from backend.services.datasets import dataset_build as db  # noqa: E402
 
 START = datetime(2026, 9, 1, 10, 0, 0, tzinfo=timezone.utc)
 END = datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc)

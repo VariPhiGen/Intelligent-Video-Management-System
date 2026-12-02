@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.services.ptz_track import attribute, changed, classify, decide  # noqa: E402
+from backend.services.ptz.ptz_track import attribute, changed, classify, decide  # noqa: E402
 
 GATE = {"token": "1", "name": "Gate", "pan": 0.20, "tilt": 0.10, "zoom": 0.30}
 YARD = {"token": "2", "name": "Yard", "pan": -0.50, "tilt": 0.00, "zoom": 0.00}
@@ -75,7 +75,7 @@ def test_an_operator_move_is_recorded_with_who():
 def test_a_camera_at_its_recorded_home_reads_home_not_off_preset():
     """2026-10-27: "Even if I am at home position it says Off preset" — home is classified like a preset, and a
     real preset at the same spot still wins the tie (listed first)."""
-    from backend.services.ptz_track import HOME_TOKEN, classify
+    from backend.services.ptz.ptz_track import HOME_TOKEN, classify
     home = {"token": HOME_TOKEN, "name": "Home", "pan": 0.1, "tilt": -0.2, "zoom": 0.0}
     status = {"pan": 0.1005, "tilt": -0.2, "zoom": 0.0, "moving_pan_tilt": "IDLE", "moving_zoom": "IDLE"}
     assert classify(status, [home]) == ("at_preset", home)
@@ -86,7 +86,7 @@ def test_a_camera_at_its_recorded_home_reads_home_not_off_preset():
 def test_history_retention_defaults_and_limits():
     """Operator moves 90 days, patrol steps 14 (patrol rows are most of the volume: ~6/min per patrolling camera);
     an admin's values are clamped — never 0 days of operator history, never a year of patrol laps."""
-    from backend.services.ptz_track import RETENTION_DEFAULTS, clean_retention
+    from backend.services.ptz.ptz_track import RETENTION_DEFAULTS, clean_retention
     assert clean_retention(None) == RETENTION_DEFAULTS == {"operator_days": 90, "patrol_days": 14}
     assert clean_retention({"operator_days": 30, "patrol_days": 7}) == {"operator_days": 30, "patrol_days": 7}
     assert clean_retention({"operator_days": 0, "patrol_days": 9999}) == {"operator_days": 7, "patrol_days": 90}

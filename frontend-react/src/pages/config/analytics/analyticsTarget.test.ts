@@ -25,6 +25,12 @@ describe('analyticsTarget', () => {
     expect(calls.at(-1)).toEqual(['/cameras/c1/ptz/presets/3/analytics', expect.objectContaining({ method: 'PUT' })]);
   });
 
+  it("a preset's Refresh takes a new reference picture; the camera's live snapshot needs none", async () => {
+    await presetTarget(cam, gate).retakePicture!();
+    expect(calls.at(-1)).toEqual(['/cameras/c1/ptz/presets/3/reference', expect.objectContaining({ method: 'POST' })]);
+    expect(cameraTarget(cam).retakePicture).toBeUndefined();
+  });
+
   it('the whole camera keeps its old routes', async () => {
     const t = cameraTarget(cam);
     expect(t.snapshotPath).toBe('/cameras/c1/snapshot');

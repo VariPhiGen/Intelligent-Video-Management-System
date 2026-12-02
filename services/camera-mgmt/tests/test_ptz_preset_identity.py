@@ -28,7 +28,7 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture(autouse=True)
 def _no_engine_push(monkeypatch):
     """A view change also switches per-preset AI (services/ptz_views) — a DB read + an HTTP push; not here."""
-    from backend.services import ptz_views
+    from backend.services.ptz import ptz_views
 
     async def nothing(*a, **k):
         return None
@@ -36,7 +36,7 @@ def _no_engine_push(monkeypatch):
 
 from backend.extensions.ptz_patrols.bind import bind_steps  # noqa: E402
 from backend.extensions.ptz_patrols.runner import ARRIVE_TIMEOUT_S, PresetGone, Runner  # noqa: E402
-from backend.services import ptz_track  # noqa: E402
+from backend.services.ptz import ptz_track  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "ptz"
 GATE_ID, YARD_ID, NEW_ID = ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222",
@@ -71,6 +71,23 @@ def test_a_deleted_preset_is_refused_on_save_not_rebound_to_the_reused_token():
     assert plan["patrols"][0]["steps"][0]["preset_id"] == GATE_ID
     _, problems, _ = bind_steps(_plan([{"preset_token": "5", "dwell_s": 20}]), presets)
     assert problems and "no preset '5'" in problems[0]
+
+
+def test_an_untouched_stop_on_a_deleted_preset_does_not_block_saving_other_patrols():
+    # kec01, 2026-10-30: deleting patrol1 was refused because AI Patroling (untouched) still had a stop on a deleted
+    # preset. That stop is already in the saved plan -> a warning; the runner skips it. A NEW stop on it is refused.
+    presets = [{"id": YARD_ID, "token": "2"}]
+    stale = {"preset_token": "1", "preset_id": GATE_ID, "dwell_s": 20}
+    stored = {"patrols": [{"key": "ai", "name": "AI Patroling", "steps": [dict(stale)]},
+                          {"key": "p1", "name": "patrol1", "steps": [{"preset_token": "2", "preset_id": YARD_ID}]}]}
+    after_delete = {"patrols": [{"key": "ai", "name": "AI Patroling", "steps": [dict(stale)]}]}
+    warnings: list = []
+    _, problems, _ = bind_steps(after_delete, presets, stored=stored, warnings=warnings)
+    assert not problems and len(warnings) == 1 and "AI Patroling" in warnings[0] and "deleted" in warnings[0]
+    # the same stale stop newly added to ANOTHER patrol is this save's doing -> still refused
+    moved = {"patrols": [{"key": "p1", "name": "patrol1", "steps": [dict(stale)]}]}
+    _, problems, _ = bind_steps(moved, presets, stored=stored, warnings=[])
+    assert problems and "patrol1" in problems[0]
 
 
 def test_the_runners_one_time_upgrade_only_fills_missing_ids():

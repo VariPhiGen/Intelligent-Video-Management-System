@@ -27,8 +27,8 @@ from sqlalchemy.dialects import postgresql
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.services import ai_events as ev  # noqa: E402
-from backend.services.deepstream import deepstream_config  # noqa: E402
+from backend.services.events import ai_events as ev  # noqa: E402
+from backend.services.analytics.deepstream import deepstream_config  # noqa: E402
 
 NOW = datetime(2026, 9, 13, 14, 0, 0, tzinfo=timezone.utc)
 SLUG = "cam2-o8iu"
@@ -204,7 +204,7 @@ class TestZones:
 
     def test_zone_numbering_matches_what_the_pipeline_was_given(self):
         """The pipeline only knows `zoneN`. If this numbering drifts from
-        services/deepstream.py, every event is filed under the wrong zone."""
+        services/analytics/deepstream.py, every event is filed under the wrong zone."""
         regions = {
             "r1": _zone("North", [[0.0, 0.0], [0.4, 0.0], [0.2, 0.3]]),
             "r2": _zone("South", [[0.0, 0.6], [0.4, 0.6], [0.2, 0.9]]),

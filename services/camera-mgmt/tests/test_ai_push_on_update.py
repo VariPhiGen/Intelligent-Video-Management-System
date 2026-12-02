@@ -41,6 +41,11 @@ class _DB:
     async def commit(self): return None
     async def refresh(self, obj): return None
     async def flush(self): return None
+    # The update takes a row lock first (camera_store.lock_row), and turning
+    # recording off counts the PTZ presets' activities: an empty database has
+    # nothing to lock and no presets.
+    async def execute(self, *a, **kw):
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
 
     def begin(self):
         class _Tx:

@@ -20,7 +20,7 @@ import httpx
 import structlog
 from fastapi import APIRouter
 
-from ..services import analytics_client
+from backend.services.analytics import analytics_client
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/analytics/engine", tags=["analytics-engine"])

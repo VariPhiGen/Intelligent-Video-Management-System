@@ -26,8 +26,8 @@ import httpx
 import pytest
 
 from backend.routers import search as search_router
-from backend.services import search_scope
-from backend.services import smartsearch_client as index_client
+from backend.services.search import search_scope
+from backend.services.search import smartsearch_client as index_client
 
 pytestmark = pytest.mark.asyncio
 

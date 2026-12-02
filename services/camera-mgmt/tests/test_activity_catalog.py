@@ -30,9 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from conftest import StubSession  # noqa: E402
 from backend.config import settings  # noqa: E402
 from backend.models import AnalyticsActivityType, AnalyticsConfigBody  # noqa: E402
-from backend.routers import cameras as cam_router  # noqa: E402
-from backend.services import activity_catalog as ac  # noqa: E402
-from backend.services import analytics_client  # noqa: E402
+from backend.routers import camera_analytics as cam_router  # noqa: E402
+from backend.services.analytics import activity_catalog as ac  # noqa: E402
+from backend.services.analytics import analytics_client  # noqa: E402
 
 DURATION = {"key": "required_duration_s", "label": "Required parking duration", "kind": "number",
             "default": 600, "unit": "s", "min": 1, "max": 86400, "integer": False, "options": None,
@@ -309,8 +309,10 @@ async def test_an_admin_cannot_invent_an_activity(client, mint, db):
 
 @pytest.fixture
 def wired(monkeypatch):
+    # Recording on: activities need it (services/recording_guard.py), and this
+    # file is about what the catalog accepts, not about that rule.
     cam = SimpleNamespace(id=uuid.uuid4(), slug="cam3-2qyj", enabled=True, search_indexing=False,
-                          search_domains=[], analytics_config={})
+                          search_domains=[], analytics_config={}, recording=True)
     pushed = []
 
     async def get_cam(camera_id, db):

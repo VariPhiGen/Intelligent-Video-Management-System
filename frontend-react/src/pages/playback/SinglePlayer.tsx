@@ -21,6 +21,10 @@ import { listLabelClasses, type LabelClass } from '@/lib/labelClasses';
 import { CHUNK_SECONDS, covSpans, fmtWall, nvrCoverage, toSec, type NvrCamera } from './coverage';
 import { SimilarModal } from './SimilarModal';
 import { Timeline } from './Timeline';
+import { MarkerPanel, marksInView } from './MarkerPanel';
+import { useBookmarks, type Bookmark } from './bookmarks';
+import { BookmarkPanel } from './BookmarkPanel';
+import { usePlaybackShortcuts } from './usePlaybackShortcuts';
 import {
   adjacentMark, cameraHasAi, clipToFootage, fetchAdjacent, indexedKinds, PRESENCE_META,
   toMarkFromAdjacent, useTimelineMarks, type TimelineMark,
@@ -31,7 +35,8 @@ import { useHlsPlayer } from './useHlsPlayer';
 interface Range { earliest: number; latest: number }        // epoch seconds
 interface Gap { start: number; end: number }                // epoch seconds
 
-const ZOOMS = [1, 6, 24];
+const ZOOMS = [{ hours: 1 / 12, label: '5 min' }, { hours: 0.25, label: '15 min' },
+  { hours: 1, label: '1 hour' }, { hours: 6, label: '6 hours' }, { hours: 24, label: '24 hours' }];
 const SPEEDS = [1, 2, 4];
 const MARKS_PREF = 'vms-playback-marks';
 
@@ -83,6 +88,10 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
   }, []);
   // Search-by-example results for the last drawn box (null = modal closed).
   const [similar, setSimilar] = useState<SearchResponse<PersonHit> | null>(null);
+  const bookmarks = useBookmarks(camera);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [bookmarkDraft, setBookmarkDraft] = useState<{ at: number; bookmark?: Bookmark } | null>(null);
+  const [previews, setPreviews] = useState(true);
 
   // ── AI event marks: the API enforces `ai_analytics`; the check here only
   //    spares a user without it a request that is certain to be refused. ──
@@ -102,8 +111,10 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
   // Activities hidden from the strip — per session, since the set of
   // activities differs from camera to camera.
   const [hiddenActs, setHiddenActs] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectedMark, setSelectedMark] = useState<TimelineMark | null>(null);
+  useEffect(() => { setSelectedMark(null); }, [camera]);
   const marksOn = canEvents && showMarks;
-  const { marks: rawMarks, truncated, status: marksStatus } = useTimelineMarks(
+  const { marks: rawMarks, truncated, status: marksStatus, retry: retryMarks } = useTimelineMarks(
     camera, view, marksOn, kinds, typeof window !== 'undefined' ? window.innerWidth : 1200);
   // Only what can be played: a marker over a recording gap, or ahead of the
   // footage the NVR has indexed, is not drawn, counted or walked to.
@@ -113,21 +124,7 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
   const shownMarks = useMemo(
     () => (hiddenActs.size ? marks.filter(m => !hiddenActs.has(m.activity)) : marks),
     [marks, hiddenActs]);
-  const legend = useMemo(() => {
-    // Indexed presence kinds first and always — "indexed and quiet" reads as
-    // a 0, not as a row with no name — then the activities that fired.
-    const presence = new Map<string, { label: string; color: string; n: number }>(
-      kinds.map(k => [PRESENCE_META[k].key, { label: PRESENCE_META[k].label,
-                                               color: PRESENCE_META[k].color, n: 0 }]));
-    const events = new Map<string, { label: string; color: string; n: number }>();
-    for (const m of marks) {
-      const into = m.row === 'event' ? events : presence;
-      const e = into.get(m.activity);
-      if (e) e.n++; else into.set(m.activity, { label: m.label, color: m.color, n: 1 });
-    }
-    return [...presence.entries(),
-            ...[...events.entries()].sort((a, b) => a[1].label.localeCompare(b[1].label))];
-  }, [marks, kinds]);
+  const visibleMarks = useMemo(() => marksInView(marks, view), [marks, view]);
   const toggleAct = (key: string) => setHiddenActs(prev => {
     const next = new Set(prev);
     if (next.has(key)) next.delete(key); else next.add(key);
@@ -285,6 +282,7 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
 
   /** Seek to an event's pre-roll, panning the view if it is off screen. */
   const seekMark = (m: TimelineMark) => {
+    setSelectedMark(m);
     const { start, end } = viewRef.current;
     const at = m.seekAt * 1000;
     if (at < start || m.start * 1000 > end) {
@@ -345,14 +343,13 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
     if (rng) doSeek(rng.latest - CHUNK_SECONDS);
   };
   const setZoom = (hours: number) => {
-    // Anchor on where the user is actually watching ("that time"), not the
-    // geometric middle of the previous view. Clicking 6h/1h now shows the N
-    // hours up to the playhead — the same "last N hours" model as the default
-    // 24h view and the LIVE button — instead of a window centred on the old
-    // view's midpoint (which drifts far from the current frame).
+    // Keep the moment being investigated in view, including an activity that
+    // starts a few seconds after its pre-roll seek point.
     const cur = player.currentEpoch();
-    const end = cur != null ? cur * 1000 : view.end;
-    setView({ start: end - hours * 3600_000, end });
+    const center = selectedMark && !hiddenActs.has(selectedMark.activity) ? selectedMark.start * 1000
+      : cur != null ? cur * 1000 : (view.start + view.end) / 2;
+    const half = hours * 3600_000 / 2;
+    setView({ start: center - half, end: center + half });
   };
   const changeSpeed = (s: number) => { setSpeed(s); player.setRate(s); };
 
@@ -374,6 +371,29 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
     const dayStart = new Date(y, m - 1, d).getTime();
     setView({ start: dayStart, end: dayStart + viewHours * 3600_000 });
   };
+  function addBookmark(at = player.currentEpoch()) {
+    if (at == null) { toast('Open a recording before adding a bookmark'); return; }
+    setBookmarksOpen(true); setBookmarkDraft({ at });
+  }
+  function openBookmark(bookmark: Bookmark) {
+    if (!range || bookmark.at < range.earliest || bookmark.at > range.latest) {
+      toast('Footage for this bookmark is no longer available', 'err'); return;
+    }
+    const half = (view.end - view.start) / 2;
+    setView({ start: bookmark.at * 1000 - half, end: bookmark.at * 1000 + half });
+    doSeek(bookmark.at);
+  }
+  usePlaybackShortcuts({
+    play: player.togglePlay,
+    previous: () => { if (marksOn) void stepMark(-1); },
+    next: () => { if (marksOn) void stepMark(1); },
+    zoom: factor => {
+      const center = (player.currentEpoch() ?? (view.start + view.end) / 2000) * 1000;
+      const span = Math.max(30_000, Math.min(7 * 24 * 3600_000, (view.end - view.start) * factor));
+      setView({ start: center - span / 2, end: center + span / 2 });
+    },
+    bookmark: () => addBookmark(), blocked: annotating || !!similar || !!bookmarkDraft,
+  });
 
   // The dropdown shows what operators call the cameras, sorted that way. The
   // value stays the slug (the NVR's recording name); two cameras sharing a
@@ -402,14 +422,14 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (e.key !== 'f' && e.key !== 'F') return;
-      if (e.ctrlKey || e.metaKey || e.altKey || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
+      if (e.defaultPrevented || e.repeat || bookmarkDraft || similar || e.ctrlKey || e.metaKey || e.altKey || t?.closest('input,textarea,select,button,a,summary,[contenteditable],.modal')) return;
       e.preventDefault();
       toggleFs();
     };
     document.addEventListener('fullscreenchange', onChange);
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('fullscreenchange', onChange); document.removeEventListener('keydown', onKey); };
-  }, [toggleFs]);
+  }, [toggleFs, bookmarkDraft, similar]);
   // "Find similar" opens a modal OUTSIDE the card, which fullscreen would hide — leave fullscreen so it's seen.
   useEffect(() => { if (similar && document.fullscreenElement) void document.exitFullscreen?.(); }, [similar]);
 
@@ -498,6 +518,9 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
             ))}
           </div>
           <button className="btn-ghost btn-sm" title="Jump to latest footage" onClick={goLive}>LIVE</button>
+          <button className="btn-ghost btn-sm" title="Bookmark this moment (B)" onClick={() => addBookmark()}>⚑ Bookmark</button>
+          <button className="btn-ghost btn-sm" aria-pressed={bookmarksOpen} onClick={() => setBookmarksOpen(v => !v)}>My bookmarks ({bookmarks.items.length})</button>
+          <button className="btn-ghost btn-sm" aria-pressed={previews} onClick={() => setPreviews(v => !v)} title="Show recorded-frame previews when hovering the timeline">Previews {previews ? 'on' : 'off'}</button>
           <button
             className={`btn-ghost btn-sm${annotating ? ' active' : ''}`}
             title="Draw a box on the current frame and save it as an annotation"
@@ -514,54 +537,63 @@ export function SinglePlayer({ camera, nvrCams, registry, onSelectCamera, onOpen
             <div className="pb-group">
               <button className={`btn-ghost btn-sm${showMarks ? ' active' : ''}`}
                       aria-pressed={showMarks} onClick={toggleMarks}
-                      title="Show AI markers on the timeline">◆ Markers</button>
+                      title="Show activity tracks and filters">Timeline activity</button>
               {showMarks && (
                 <>
                   <button className="btn-ghost btn-sm" title="Previous marker"
-                          onClick={() => stepMark(-1)}>◀</button>
+                          onClick={() => stepMark(-1)}>Previous event</button>
                   <button className="btn-ghost btn-sm" title="Next marker"
-                          onClick={() => stepMark(1)}>▶</button>
+                          onClick={() => stepMark(1)}>Next event</button>
                 </>
               )}
             </div>
           )}
           <div style={{ flex: 1 }} />
           <div className="pb-group">
-            {ZOOMS.map(h => (
-              <button key={h} className={`btn-ghost btn-sm${Math.abs(viewHours - h) < 0.5 ? ' active' : ''}`}
-                      onClick={() => setZoom(h)}>{h}h</button>
+            {ZOOMS.map(z => (
+              <button key={z.label} className={`btn-ghost btn-sm${Math.abs(viewHours - z.hours) < 0.001 ? ' active' : ''}`}
+                      aria-pressed={Math.abs(viewHours - z.hours) < 0.001}
+                      onClick={() => setZoom(z.hours)}>{z.label}</button>
             ))}
           </div>
           <input type="date" style={{ width: 150, fontSize: 12 }}
                  onChange={e => onDatePick(e.target.value)} />
         </div>
 
-        {marksOn && (
-          <div className="pb-marks-bar" aria-live="polite">
-            {marksStatus === 'unavailable' && <span>Events are not available for this camera.</span>}
-            {marksStatus !== 'unavailable' && !legend.length && (
-              <span>{marksStatus === 'loading' ? 'Loading markers…' : 'No AI events in this window.'}</span>
-            )}
-            {legend.map(([key, a]) => (
-              <button key={key} className="pb-mark-chip" aria-pressed={!hiddenActs.has(key)}
-                      title={hiddenActs.has(key) ? `Show ${a.label}` : `Hide ${a.label}`}
-                      onClick={() => toggleAct(key)}>
-                <span className="pb-mark-dot" style={{ background: a.color }} />
-                {a.label} <span style={{ color: 'var(--muted)' }}>{a.n}</span>
-              </button>
-            ))}
-            {truncated && <span title="Zoom in to see every event">· newest shown only — zoom in for all</span>}
-          </div>
-        )}
+        {(bookmarksOpen || bookmarkDraft) && <BookmarkPanel data={bookmarks} camera={camera}
+          draft={bookmarkDraft} onDraft={setBookmarkDraft} onOpen={openBookmark} />}
+
+        {marksOn && <MarkerPanel marks={visibleMarks} kinds={kinds} hidden={hiddenActs}
+          status={marksStatus} truncated={truncated}
+          selected={selectedMark && !hiddenActs.has(selectedMark.activity) ? selectedMark : null}
+          onToggle={toggleAct} onReset={() => setHiddenActs(new Set())}
+          onSelect={seekMark} onDismiss={() => setSelectedMark(null)} onRetry={retryMarks}
+          onZoom={m => {
+            const from = m.seekAt * 1000;
+            const to = (m.end ?? m.start) * 1000;
+            const span = Math.max(5 * 60_000, to - from + 30_000);
+            const mid = (from + to) / 2;
+            setView({ start: mid - span / 2, end: mid + span / 2 });
+          }} />}
         <Timeline
           viewStart={view.start} viewEnd={view.end}
           range={range} gaps={gaps} playhead={player.wall}
           marks={marksOn ? shownMarks : undefined}
           presenceRows={marksOn ? kinds.filter(k => !hiddenActs.has(PRESENCE_META[k].key)) : undefined}
+          selectedMarkId={marksOn && selectedMark && !hiddenActs.has(selectedMark.activity) ? selectedMark.id : undefined}
+          previewCamera={previews ? camera : undefined}
+          bookmarks={bookmarks.items} onBookmarkClick={id => {
+            const bookmark = bookmarks.items.find(b => b.id === id);
+            if (bookmark) { setBookmarksOpen(true); openBookmark(bookmark); }
+          }}
           onMarkClick={seekMark}
           onSeek={doSeek}
           onViewChange={(start, end) => setView({ start, end })}
         />
+        <details className="pb-shortcuts"><summary>Keyboard shortcuts</summary>
+          <p><kbd>Space</kbd> / <kbd>K</kbd> Play or pause · <kbd>[</kbd> Previous activity · <kbd>]</kbd> Next activity · <kbd>+</kbd> / <kbd>−</kbd> Zoom · <kbd>B</kbd> Bookmark · <kbd>F</kbd> Fullscreen</p>
+          <span className="hint">Activity navigation follows your filters. Shortcuts pause while typing or editing.</span>
+        </details>
       </div>
     </div>
   );

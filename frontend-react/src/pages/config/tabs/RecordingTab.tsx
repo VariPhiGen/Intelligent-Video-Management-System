@@ -19,6 +19,9 @@ import { ScheduleDays } from '../ScheduleDays';
 import { SubTrackCard } from './SubTrackCard';
 import { daysToSchedule, scheduleToDays, type DaySet, type WeeklySchedule } from '../schedule';
 import { aiStillOn, searchIndexingActive, aiRunningPhrase, timelapseStillOn } from './aiStillOn';
+import { activityTotal, recordingOffRefusal } from './recordingGuard';
+import { ptzApi } from '@/lib/ptz';
+import type { PtzPreset } from '@/lib/types';
 
 type Mode = 'continuous' | 'scheduled' | 'off';
 
@@ -56,6 +59,23 @@ export function RecordingTab({ camera, onSaved }: { camera: Camera; onSaved: () 
   // MINUTES of existing footage the shorter window will delete; null = unknown
   // (NVR unreachable or the camera has no footage yet).
   const [affectedMinutes, setAffectedMinutes] = useState<number | null>(null);
+
+  // AI activities need recording (recordingGuard.ts). A PTZ camera's AI can
+  // follow its presets, so their activities count too; read once per camera.
+  // Unknown (not loaded, or the read failed) counts as none here: the API
+  // still refuses, and its message reaches the toast.
+  const [presets, setPresets] = useState<PtzPreset[] | null>(null);
+  useEffect(() => {
+    setPresets(null);
+    if (!camera.ptz_capable) return;
+    let alive = true;
+    ptzApi.presets(camera.id).then(r => { if (alive) setPresets(r.presets || []); }).catch(() => {});
+    return () => { alive = false; };
+  }, [camera.id, camera.ptz_capable]);
+  // Only turning recording OFF is refused: a camera already off (from before
+  // this rule) keeps its "Off" selection and can always be turned on.
+  const offRefusal = camera.recording === false
+    ? null : recordingOffRefusal(activityTotal(camera.analytics_config, presets));
 
   // Re-init on camera switch only (not the 15s refresh, so edits survive).
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -202,21 +222,31 @@ export function RecordingTab({ camera, onSaved }: { camera: Camera; onSaved: () 
         <div>
           <div className="card-title" style={{ marginBottom: 12 }}>Recording mode</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {MODES.map(m => (
+            {MODES.map(m => {
+              const blocked = m.id === 'off' ? offRefusal : null;
+              return (
               <label key={m.id} style={{
                 display: 'flex', gap: 10, alignItems: 'flex-start', padding: '10px 12px',
                 border: `1px solid ${mode === m.id ? 'var(--accent)' : 'var(--border)'}`,
                 background: mode === m.id ? 'var(--accentSoft)' : 'transparent',
-                borderRadius: 8, cursor: 'pointer',
+                borderRadius: 8, cursor: blocked ? 'not-allowed' : 'pointer',
+                opacity: blocked ? 0.6 : 1,
               }}>
-                <input type="radio" name="rec-mode" checked={mode === m.id}
+                <input type="radio" name="rec-mode" checked={mode === m.id} disabled={!!blocked}
                        onChange={() => setMode(m.id)} style={{ width: 'auto', marginTop: 2 }} />
                 <span>
                   <div style={{ fontSize: 13, fontWeight: 600 }}>{m.label}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>{m.hint}</div>
+                  {blocked && (
+                    <div style={{ fontSize: 11.5, color: 'var(--yellow)', marginTop: 4 }}>
+                      {blocked}{' '}
+                      <a href={`#/cameras/config?cam=${camera.id}&tab=ai`}>AI Config</a>
+                    </div>
+                  )}
                 </span>
               </label>
-            ))}
+              );
+            })}
           </div>
 
           {showAiBanner && (

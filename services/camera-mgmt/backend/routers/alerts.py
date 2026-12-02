@@ -24,13 +24,14 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 
 from ..db import get_db
-from ..models import Alert, AlertOut, Camera
+from ..models import Alert, AlertOut
 from ..security import Principal
 from ..services import audit as audit_svc
 from ..services.policy import require_capability
+from backend.services.rules import alert_store
+from backend.services import camera_store
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
@@ -59,7 +60,7 @@ def _out(row: Alert) -> AlertOut:
 
 
 async def _get_or_404(db, alert_id: uuid.UUID) -> Alert:
-    row = await db.get(Alert, alert_id)
+    row = await alert_store.get(db, alert_id)
     if row is None:
         raise HTTPException(404, f"Alert '{alert_id}' not found")
     return row
@@ -73,22 +74,17 @@ async def list_alerts(
     limit: int = Query(default=100, ge=1, le=1000),
     db=Depends(get_db),
 ) -> dict:
-    q = select(Alert).order_by(Alert.triggered_at.desc()).limit(limit)
-    if state:
-        q = q.where(Alert.state == state)
-    if since:
-        q = q.where(Alert.triggered_at >= since)
+    camera_id = None
     if camera:
-        cam = (await db.execute(
-            select(Camera).where(Camera.slug == camera)
-        )).scalars().first()
+        cam = await camera_store.by_slug(db, camera)
         if cam is None:
             # NARROW TO NOTHING, never widen. Dropping an unresolvable filter
             # and returning the unfiltered set is how one camera's alerts leak
             # into a view somebody scoped on purpose.
             return {"total": 0, "alerts": []}
-        q = q.where(Alert.camera_id == cam.id)
-    rows = (await db.execute(q)).scalars().all()
+        camera_id = cam.id
+    rows = await alert_store.recent(db, state=state, since=since,
+                                    camera_id=camera_id, limit=limit)
     return {"total": len(rows), "alerts": [_out(r).model_dump() for r in rows]}
 
 

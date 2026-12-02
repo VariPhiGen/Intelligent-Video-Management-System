@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 PIL = pytest.importorskip("PIL")
 from PIL import Image, ImageFilter  # noqa: E402
 
-from backend.services import ptz_calibrate as cal  # noqa: E402
+from backend.services.ptz import ptz_calibrate as cal  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ptz"
 # Real frames from a customer site's PTZ camera; the public tree leaves them out.

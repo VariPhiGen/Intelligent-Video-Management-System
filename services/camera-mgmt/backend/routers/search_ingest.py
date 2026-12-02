@@ -12,7 +12,7 @@ path into a database of people's faces and number plates. So it posts here,
 with the internal service key, and this module checks each observation
 against what AI Config asks of that camera before forwarding it untouched.
 
-ONLY WHILE DEEPSTREAM IS THE ENGINE (services/detection_engine.py). With CPU
+ONLY WHILE DEEPSTREAM IS THE ENGINE (services/analytics/detection_engine.py). With CPU
 analytics as the engine this door refuses everything: two producers indexing
 one camera would put every person in the index twice.
 
@@ -29,14 +29,13 @@ import re
 import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_db
-from ..models import Camera, CameraStage
 from ..security import get_principal
-from ..services import detection_engine
+from backend.services.analytics import detection_engine
+from ..services import camera_store
 
 log = structlog.get_logger(__name__)
 router = APIRouter(tags=["search-ingest"])
@@ -97,10 +96,7 @@ async def ingest_observation(request: Request, db: AsyncSession = Depends(get_db
     slug, domain = meta.get("camera"), meta.get("domain")
     if not isinstance(slug, str) or not isinstance(domain, str):
         raise _refuse("camera_and_domain_required")
-    camera = (await db.execute(
-        select(Camera).where(Camera.slug == slug,
-                             Camera.stage == CameraStage.REGISTERED.value)
-    )).scalars().first()
+    camera = await camera_store.registered_by_slug(db, slug)
     if camera is None:
         raise _refuse("unknown_camera")
     why = detection_engine.observation_refusal(camera, domain, bool(meta.get("plate")))

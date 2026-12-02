@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from api import hls  # noqa: E402
+from api import cameras_api, hls  # noqa: E402
 from storage.grooming import GroomingManager  # noqa: E402
 
 
@@ -233,7 +233,7 @@ async def test_invalidation_forces_an_immediate_re_probe(srv):
     """The mechanism, as opposed to the backstop: camera-mgmt drops the entry
     the moment it repoints a track, so the swap is visible at once."""
     await srv._get_stream_info("cam_sub", "/d/s1.ts")
-    out = await srv.invalidate_codec_cache("cam_sub")
+    out = await cameras_api.invalidate_codec_cache("cam_sub")
     assert out["had_entry"] is True
     codec, _w, _h = await srv._get_stream_info("cam_sub", "/d/s1.ts")
     assert codec == "hevc"
@@ -242,7 +242,7 @@ async def test_invalidation_forces_an_immediate_re_probe(srv):
 @pytest.mark.asyncio
 async def test_invalidating_an_uncached_name_is_fine(srv):
     """Idempotent: "there is nothing stale here" is the outcome asked for."""
-    out = await srv.invalidate_codec_cache("cam_sub")
+    out = await cameras_api.invalidate_codec_cache("cam_sub")
     assert out["had_entry"] is False
 
 

@@ -1,0 +1,50 @@
+# Tag release — a pushed vYYYY.MM.DD tag gets its GitHub Release.
+#
+# Cutting a release is a tag (docs/guides/development-delivery.md, "Releases
+# and tags"); this turns the tag into the Release page with notes generated
+# from the pull requests merged since the previous release, grouped by
+# .github/release.yml. Pushing the tag stays the human decision.
+#
+# A Release someone already created by hand is left as it is, so re-running
+# this job, or pushing a tag that was released manually, changes nothing.
+#
+# curl rather than the gh CLI: the job takes its runner from CI_RUNS_ON, and a
+# self-hosted runner has curl (scripts/ci/setup-runner.sh) but not gh.
+
+name: tag release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    # Runner chosen by CI_RUNS_ON; see "WHERE IT RUNS" in tests.yml.
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    permissions:
+      contents: write            # create the Release
+    steps:
+      - name: Create the Release
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}/releases
+          TAG: ${{ github.ref_name }}
+          PAGE: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+        run: |
+          # The guide's names only: vYYYY.MM.DD, or .N for a second that day.
+          [[ "${TAG}" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]] \
+            || { echo "::error::${TAG} is not vYYYY.MM.DD[.N]; no Release created"; exit 1; }
+          auth=(-H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json")
+          status="$(curl -sS -o /dev/null -w '%{http_code}' "${auth[@]}" "${API}/tags/${TAG}")"
+          case "${status}" in
+            200) echo "### ${TAG}: a Release already exists; left unchanged" >> "${GITHUB_STEP_SUMMARY}"; exit 0 ;;
+            404) ;;
+            *) echo "::error::looking up the Release for ${TAG} returned HTTP ${status}"; exit 1 ;;
+          esac
+          # The name was checked above, so it needs no JSON escaping.
+          curl -fsS -o /dev/null "${auth[@]}" -X POST "${API}" \
+            -d "{\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"generate_release_notes\":true}"
+          echo "### Released ${TAG}: ${PAGE}" >> "${GITHUB_STEP_SUMMARY}"

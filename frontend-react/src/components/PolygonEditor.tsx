@@ -37,7 +37,7 @@ function arrowhead(ctx: CanvasRenderingContext2D, from: number[], to: number[], 
 
 export function PolygonEditor({
   cameraId, snapshotPath, polygons, drawing, drawColor = '#facc15', drawMode = 'polygon',
-  onFinish, onCancel, onPendingChange, noun = 'zone', minPoints = 3, readOnly = false,
+  onFinish, onCancel, onPendingChange, noun = 'zone', minPoints = 3, readOnly = false, onRetake,
 }: {
   cameraId: string;
   /** The picture to draw over (default: the camera's live snapshot) — a PTZ preset's own reference picture. */
@@ -54,12 +54,17 @@ export function PolygonEditor({
   onPendingChange?: (pointCount: number) => void;
   noun?: string;
   minPoints?: number;
+  /** "Refresh frame" first takes a new picture this way (a PTZ preset's stored reference). Without it, Refresh just
+   *  re-reads snapshotPath — right for the live camera snapshot. A rejection keeps the current picture and shows why. */
+  onRetake?: () => Promise<void>;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [snapErr, setSnapErr] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [retaking, setRetaking] = useState(false);
+  const [retakeErr, setRetakeErr] = useState<string | null>(null);
   const [cur, setCur] = useState<number[][]>([]);
   const need = drawMode === 'line' ? 2 : minPoints;
 
@@ -101,6 +106,23 @@ export function PolygonEditor({
   }, [cameraId, snapshotPath, reloadKey]);
 
   useEffect(() => { if (!drawing) setCur([]); }, [drawing]);
+  useEffect(() => { setRetakeErr(null); }, [cameraId, snapshotPath]);
+
+  const refresh = async () => {
+    setRetakeErr(null);
+    if (onRetake) {
+      setRetaking(true);
+      try {
+        await onRetake();
+      } catch (e: any) {
+        setRetakeErr(e?.message || 'Could not take a new picture');
+        return;
+      } finally {
+        setRetaking(false);
+      }
+    }
+    setReloadKey(k => k + 1);
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -214,13 +236,19 @@ export function PolygonEditor({
         {/* A refresh is cheap (the backend caches the frame for a few seconds)
             and the alternative — closing and reopening the tab — is not. */}
         {!loading && (
-          <button className="btn-ghost btn-sm" onClick={() => setReloadKey(k => k + 1)}
-                  title="Pull a fresh frame from the camera"
+          <button className="btn-ghost btn-sm" onClick={refresh} disabled={retaking}
+                  title={onRetake ? 'Take a new picture of this preset — the camera must be at it'
+                                  : 'Pull a fresh frame from the camera'}
                   style={{ position: 'absolute', top: 8, right: 8 }}>
-            ⟳ Refresh frame
+            {retaking ? 'Taking picture…' : '⟳ Refresh frame'}
           </button>
         )}
       </div>
+      {retakeErr && (
+        <div role="alert" style={{ marginTop: 8, fontSize: 12, color: 'var(--warn, #f5a524)' }}>
+          {retakeErr}
+        </div>
+      )}
       {!loading && !img && (
         <div style={{ marginTop: 8, fontSize: 12, color: 'var(--warn, #f5a524)' }}>
           {readOnly

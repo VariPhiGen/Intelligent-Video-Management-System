@@ -18,7 +18,7 @@ import type { Destination, DestinationKind, Subscription, Delivery, Controls, Op
 
 const TYPES: [string, string][] = [['ai.event.created', 'AI event started'], ['ai.event.closed', 'AI event ended'], ['alert.raised', 'Alert raised'], ['camera.offline', 'Camera offline'], ['camera.online', 'Camera online']];
 const TYPE_LABEL = Object.fromEntries(TYPES);
-const DEFAULT_RATES: Record<DestinationKind, number> = { webhook: 6000, kafka: 6000, telegram: 20, slack: 60, email: 30, sftp: 600 };
+const DEFAULT_RATES: Record<DestinationKind, number> = { webhook: 6000, kafka: 6000, telegram: 20, slack: 60, email: 30, sftp: 600, labelstudio: 120 };
 const KINDS: { kind: DestinationKind; name: string; blurb: string }[] = [
   { kind: 'email', name: 'Email', blurb: 'Alerts to people through the site mail server.' },
   { kind: 'telegram', name: 'Telegram', blurb: 'Messages to a group or channel, with a camera frame.' },
@@ -26,16 +26,21 @@ const KINDS: { kind: DestinationKind; name: string; blurb: string }[] = [
   { kind: 'webhook', name: 'Webhook', blurb: 'JSON to your own system over HTTPS.' },
   { kind: 'kafka', name: 'Kafka', blurb: 'Every event onto a topic for downstream systems.' },
   { kind: 'sftp', name: 'SFTP export', blurb: 'Event files and snapshots to a NAS or evidence server.' },
+  { kind: 'labelstudio', name: 'Label Studio', blurb: 'Rejected Quality review items, as false-positive samples.' },
 ];
+/** What this page offers. Label Studio takes Quality review rejections only,
+ *  so it is added from Administration → Quality review. */
+const EVENT_KINDS: DestinationKind[] = ['email', 'telegram', 'slack', 'webhook', 'kafka', 'sftp'];
 const KIND_NAME = Object.fromEntries(KINDS.map(k => [k.kind, k.name])) as Record<DestinationKind, string>;
 const MEDIA_KINDS: DestinationKind[] = ['telegram', 'slack', 'email', 'sftp'];
 // Freshness and cooldown defaults, mirroring routing.py.
-const MAX_AGE: Partial<Record<DestinationKind, number>> = { telegram: 120, slack: 120, email: 3600, sftp: 604800 };
+const MAX_AGE: Partial<Record<DestinationKind, number>> = { telegram: 120, slack: 120, email: 3600, sftp: 604800, labelstudio: 604800 };
 const KIND_CONFIG: Record<DestinationKind, Record<string, any>> = {
   webhook: { url: '', auth: 'none' }, telegram: { chat_id: '' }, slack: { mode: 'bot', channel_id: '' },
   kafka: { bootstrap: '', topic: 'vms.events', security: 'plaintext', sasl_mechanism: 'PLAIN' },
   email: { to: [], cc: [], bcc: [], subject_prefix: '' },
   sftp: { host: '', port: 22, username: '', auth: 'password', root: '.', host_key_fingerprint: '', snapshot_required: false },
+  labelstudio: { url: '', default_project: null, projects: {} },
 };
 const splitList = (v: string) => v.split(/[,;\s]+/).map(x => x.trim()).filter(Boolean);
 const STATES = ['pending', 'sending', 'sent', 'retrying', 'failed', 'expired', 'suppressed'];
@@ -49,7 +54,7 @@ type Run = (work: () => Promise<unknown>) => Promise<void>;
 const PAGES = ['Destinations', 'What to send', 'Delivery history', 'Settings'] as const;
 
 /** What a destination points at, in the words an admin would use. */
-function target(d: Destination): string {
+export function target(d: Destination): string {
   const c = d.config || {};
   switch (d.kind) {
     case 'email': { const to: string[] = c.to || []; return to.length ? to[0] + (to.length > 1 ? ` and ${to.length - 1} more` : '') : 'No recipients'; }
@@ -58,6 +63,12 @@ function target(d: Destination): string {
     case 'telegram': return `Chat ${c.chat_id}${c.topic_id ? `, topic ${c.topic_id}` : ''}`;
     case 'kafka': return `Topic ${c.topic} on ${(c.bootstrap || '').split(',')[0]}`;
     case 'slack': return c.mode === 'bot' ? `Channel ${c.channel_id || 'not set'}` : 'Incoming webhook';
+    case 'labelstudio': {
+      let host = c.url || 'No URL';
+      try { host = new URL(c.url).host; } catch { /* shown as typed */ }
+      const mapped = Object.keys(c.projects || {}).length;
+      return `${host}, ${c.default_project ? `project ${c.default_project}` : 'no default project'}${mapped ? `, ${mapped} label${mapped === 1 ? '' : 's'} mapped` : ''}`;
+    }
   }
 }
 
@@ -71,7 +82,7 @@ function health(d: Destination, s?: Stats): { badge: string; text: string } {
   return { badge: 'badge-gray', text: 'Not used yet' };
 }
 
-function KindIcon({ kind }: { kind: DestinationKind }) {
+export function KindIcon({ kind }: { kind: DestinationKind }) {
   const paths: Record<DestinationKind, ReactNode> = {
     email: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
     telegram: <path d="M21 4 3 11l6 2 2 6 3-4 5 4z" />,
@@ -79,6 +90,7 @@ function KindIcon({ kind }: { kind: DestinationKind }) {
     webhook: <><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1" /><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" /></>,
     kafka: <><circle cx="6" cy="12" r="2" /><circle cx="18" cy="6" r="2" /><circle cx="18" cy="18" r="2" /><path d="m8 11 8-4M8 13l8 4" /></>,
     sftp: <><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M12 15v-5m-2 2 2-2 2 2" /></>,
+    labelstudio: <><path d="M3 12V4h8l10 10-8 8z" /><circle cx="7.5" cy="8.5" r="1.5" /></>,
   };
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[kind]}</svg>;
 }
@@ -328,9 +340,13 @@ function filterSummary(s: Subscription, options: Options): string {
 
 type Draft = Partial<Destination> & { secret: string };
 
-function DestinationModal({ editing, draft, setDraft, mail, busy, onClose, run, refresh }: {
+function DestinationModal({ editing, draft, setDraft, mail, busy, onClose, run, refresh, kinds = EVENT_KINDS, onSaved, error, labelSuggestions }: {
   editing: string | null; draft: Draft; setDraft: (f: (d: Draft) => Draft) => void; mail: MailServer | null;
   busy: boolean; onClose: () => void; run: Run; refresh: () => Promise<void>;
+  /** The kinds this form offers (Event integrations: all but Label Studio). */
+  kinds?: DestinationKind[]; onSaved?: (d: Destination) => void; error?: string;
+  /** Activity and class keys, offered when mapping labels to Label Studio projects. */
+  labelSuggestions?: string[];
 }) {
   const cfg = draft.config || {};
   const kind = draft.kind as DestinationKind;
@@ -345,13 +361,17 @@ function DestinationModal({ editing, draft, setDraft, mail, busy, onClose, run, 
       <input aria-label={label} required={required} placeholder="name@example.com, …" value={typeof cfg[key] === 'string' ? cfg[key] : (cfg[key] || []).join(', ')} onChange={e => config(key, e.target.value)} /></label>;
   const check = (label: string, checked: boolean, onChange: (v: boolean) => void, disabled = false) =>
     <label className="ei-check"><input type="checkbox" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />{label}</label>;
-  const secretLabel = kind === 'slack' ? (cfg.mode === 'bot' ? 'Bot User OAuth Token (xoxb-)' : 'Slack incoming webhook URL') : kind === 'telegram' ? 'Bot token' : kind === 'sftp' ? 'SFTP password' : 'Secret (token, HMAC key or SASL password)';
+  const projects: [string, number | ''][] = Object.entries(cfg.projects || {}) as [string, number | ''][];
+  const setProjects = (rows: [string, number | ''][]) => config('projects', Object.fromEntries(rows));
+  const secretLabel = kind === 'labelstudio' ? 'Label Studio access token' : kind === 'slack' ? (cfg.mode === 'bot' ? 'Bot User OAuth Token (xoxb-)' : 'Slack incoming webhook URL') : kind === 'telegram' ? 'Bot token' : kind === 'sftp' ? 'SFTP password' : 'Secret (token, HMAC key or SASL password)';
 
   const save = () => run(async () => {
     // Recipient fields hold raw text while typing; send them as lists.
     const lists = kind === 'email' ? Object.fromEntries(['to', 'cc', 'bcc'].map(k => [k, typeof cfg[k] === 'string' ? splitList(cfg[k]) : cfg[k] || []])) : {};
+    // Rows still being typed (no label, no project) are not a mapping.
+    if (kind === 'labelstudio') Object.assign(lists, { projects: Object.fromEntries(projects.filter(([k, v]) => k.trim() && v).map(([k, v]) => [k.trim(), Number(v)])) });
     const body = { name: draft.name, ...(editing ? {} : { kind }), config: { ...cfg, ...lists }, media: draft.media, allow_insecure: draft.allow_insecure, rate_per_min: draft.rate_per_min, max_age_s: draft.max_age_s, ...(draft.secret ? { secret: draft.secret } : {}) };
-    await api.saveDestination(editing, body); onClose(); await refresh();
+    const saved = await api.saveDestination(editing, body); onClose(); onSaved?.(saved); await refresh();
   });
 
   return <Modal open width={680} onClose={onClose}
@@ -361,8 +381,9 @@ function DestinationModal({ editing, draft, setDraft, mail, busy, onClose, run, 
       <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
       <button className="btn-primary" form="ei-dest-form" disabled={busy}>Save destination</button></div>}>
     <form id="ei-dest-form" onSubmit={e => { e.preventDefault(); save(); }}>
-      {!editing && <div className="ei-kinds" role="radiogroup" aria-label="Delivery method">
-        {KINDS.map(k => <button type="button" key={k.kind} role="radio" aria-checked={kind === k.kind}
+      {error && <div className="banner banner-warn" role="alert">{error}</div>}
+      {!editing && kinds.length > 1 && <div className="ei-kinds" role="radiogroup" aria-label="Delivery method">
+        {KINDS.filter(k => kinds.includes(k.kind)).map(k => <button type="button" key={k.kind} role="radio" aria-checked={kind === k.kind}
           className={`wz-method tile-btn${kind === k.kind ? ' active' : ''}`} onClick={() => changeKind(k.kind)}>
           <span className="wz-mi"><KindIcon kind={k.kind} /></span><b>{k.name}</b><span>{k.blurb}</span></button>)}
       </div>}
@@ -408,6 +429,23 @@ function DestinationModal({ editing, draft, setDraft, mail, busy, onClose, run, 
           {cfg.mode === 'bot' && <p className="hint full">Grant files:write and chat:write, reinstall the app, and invite the bot to this channel. The token is stored encrypted. When changing connection method, enter its matching credential.</p>}
         </>}
         {kind === 'telegram' && <>{field('Chat ID', 'chat_id')}{field('Topic ID (optional)', 'topic_id', 'number')}</>}
+        {kind === 'labelstudio' && <>
+          {field('Label Studio URL', 'url', 'url', 'The address this appliance reaches Label Studio on, e.g. https://labelstudio.site.lan.', true)}
+          {field('Default project ID', 'default_project', 'number', 'For labels with no project of their own. Blank: such labels are not uploaded.')}
+          <div className="form-group full">Project per label (optional)
+            {labelSuggestions?.length ? <datalist id="ls-labels">{labelSuggestions.map(k => <option key={k} value={k} />)}</datalist> : null}
+            {projects.map(([label, project], i) => <div className="ei-inline" key={i}>
+              <input aria-label={`Label ${i + 1}`} placeholder="Activity or class key, e.g. no_helmet" list="ls-labels" value={label}
+                     onChange={e => setProjects(projects.map((r, j) => j === i ? [e.target.value, r[1]] : r))} />
+              <input aria-label={`Project for label ${i + 1}`} type="number" min={1} placeholder="Project ID" value={project}
+                     onChange={e => setProjects(projects.map((r, j) => j === i ? [r[0], e.target.value ? Number(e.target.value) : ''] : r))} />
+              <button type="button" className="btn-ghost btn-sm" aria-label={`Remove label ${i + 1}`} onClick={() => setProjects(projects.filter((_, j) => j !== i))}>Remove</button>
+            </div>)}
+            <div><button type="button" className="btn-ghost btn-sm" disabled={projects.some(([k]) => !k.trim())}
+                         onClick={() => setProjects([...projects, ['', '']])}>Add a label</button></div>
+            <span className="hint">A rejected item goes to its label's project, else the default. With neither it is not uploaded, and the item says so.</span>
+          </div>
+        </>}
         {kind === 'kafka' && <>
           {field('Brokers', 'bootstrap', 'text', 'host:port, comma separated.', true)}{field('Topic', 'topic')}
           <label className="form-group">Security<select value={cfg.security} onChange={e => config('security', e.target.value)}>
@@ -421,7 +459,7 @@ function DestinationModal({ editing, draft, setDraft, mail, busy, onClose, run, 
         {editing && draft.has_secret && <div className="full"><button type="button" className="btn-ghost btn-sm ei-danger" disabled={busy}
           onClick={() => run(async () => { await api.saveDestination(editing, { secret: '', enabled: false }); setDraft(d => ({ ...d, has_secret: false, secret: '' })); await refresh(); })}>Remove saved secret and turn off</button></div>}
       </div>
-      {kind === 'webhook' && check('Allow plain HTTP on the LAN', !!draft.allow_insecure, v => setDraft(d => ({ ...d, allow_insecure: v })))}
+      {(kind === 'webhook' || kind === 'labelstudio') && check('Allow plain HTTP on the LAN', !!draft.allow_insecure, v => setDraft(d => ({ ...d, allow_insecure: v })))}
 
       {(MEDIA_KINDS.includes(kind) && (kind !== 'slack' || cfg.mode === 'bot')) && <>
         <h4 className="ei-section">Content</h4>
@@ -495,4 +533,27 @@ function MailServerPanel({ mail, busy, run, onSaved }: { mail: MailServer; busy:
       </form>
     </Modal>}
   </section>;
+}
+
+/**
+ * The destination form on its own, for pages outside this tab: Administration
+ * → Quality review adds approval and Label Studio destinations in place (D1:
+ * one destination record, shared with Event integrations). Errors show inside
+ * the form, since the host page has no banner of this tab's.
+ */
+export function DestinationEditor({ kinds, editing, onClose, onSaved, labelSuggestions }: {
+  kinds: DestinationKind[]; editing?: Destination | null; onClose: () => void;
+  onSaved: (d: Destination) => void; labelSuggestions?: string[];
+}) {
+  const [draft, setDraft] = useState<Draft>(() => editing ? { ...editing, secret: '' }
+    : { ...blank(), kind: kinds[0], config: { ...KIND_CONFIG[kinds[0]] }, rate_per_min: DEFAULT_RATES[kinds[0]] });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const run: Run = async work => {
+    setBusy(true); setError('');
+    try { await work(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
+  return <DestinationModal editing={editing?.id ?? null} draft={draft} setDraft={setDraft} mail={null} busy={busy}
+    onClose={onClose} run={run} refresh={async () => {}} kinds={kinds} onSaved={onSaved} error={error}
+    labelSuggestions={labelSuggestions} />;
 }

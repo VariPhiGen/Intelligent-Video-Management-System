@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
 from backend.models import EventDestination,EventSubscription,EventOutbox,EventDelivery,EventIntegrationSettings,Camera
 from backend.services.event_delivery import envelope,outbox,routing,sender
 from backend.services.annotation_delivery import DeliveryError
-from backend.services import ai_events,health
+from backend.services.events import ai_events
+from backend.services import health
 from backend.routers.event_feed import page
 
 URL=os.getenv('EVENTS_TEST_DB')
@@ -178,7 +179,7 @@ def test_health_restart_and_real_transitions(monkeypatch):
 
 @pytest.mark.parametrize('mode',['log_only','armed'])
 def test_alert_outbox_even_when_disarmed(monkeypatch,mode):
-    from backend.services import rules_engine
+    from backend.services.rules import rules_engine
     from backend.models import AlertRule,Alert
     from conftest import StubRedis
     redis=StubRedis()

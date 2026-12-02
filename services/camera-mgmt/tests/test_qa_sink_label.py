@@ -17,7 +17,7 @@ import io
 
 import pytest
 
-from backend.services import image_label
+from backend.services.quality import image_label
 
 pytest.importorskip("PIL", reason="Pillow is the imaging dependency")
 

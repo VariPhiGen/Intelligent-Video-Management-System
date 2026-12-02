@@ -125,7 +125,7 @@ def clean(cams):
 
 def _ingest(events, now=None):
     from backend.models import Camera
-    from backend.services import ai_events as ev
+    from backend.services.events import ai_events as ev
     from sqlalchemy import select
 
     async def go(s):
@@ -144,7 +144,7 @@ def _ingest_result(events, now=None):
     """Like _ingest, but keeps the whole RecordResult — the rule engine fires
     on `.inserted`, so which rows were genuinely new is the thing under test."""
     from backend.models import Camera
-    from backend.services import ai_events as ev
+    from backend.services.events import ai_events as ev
     from sqlalchemy import select
 
     async def go(s):
@@ -167,7 +167,7 @@ def _ev(slug="gate-a1b2", activity="restricted_zone_entry", **kw):
 
 
 def _list(**filters):
-    from backend.services import ai_events as ev
+    from backend.services.events import ai_events as ev
 
     async def go(s):
         return await ev.list_events(s, ev.EventFilter(**filters), await ev.load_catalog(s))
@@ -243,7 +243,7 @@ class TestOrderingAndFilters:
     def test_pages_neither_overlap_nor_skip(self, cams):
         _ingest([_ev(started_at=_ago(minutes=n % 3), track_id=n) for n in range(23)])
         seen, before = [], None
-        from backend.services import ai_events as ev
+        from backend.services.events import ai_events as ev
         while True:
             page, nxt = _list(limit=5, before=ev.Cursor.decode(before) if before else None)
             seen += [e["id"] for e in page]
@@ -255,7 +255,7 @@ class TestOrderingAndFilters:
 
 class TestOverview:
     def _overview(self, per_camera=5):
-        from backend.services import ai_events as ev
+        from backend.services.events import ai_events as ev
 
         async def go(s):
             return await ev.overview(s, per_camera=per_camera)
@@ -287,7 +287,7 @@ class TestOverview:
 
 class TestRetention:
     def test_expired_rows_are_hidden_then_swept(self, cams):
-        from backend.services import ai_events as ev
+        from backend.services.events import ai_events as ev
 
         _ingest([_ev(), _ev(started_at=_ago(minutes=3))])
         asyncio.run(_fetch("UPDATE analytics_events SET expires_at = now() - interval '1 second' "
@@ -313,7 +313,7 @@ class TestEntryExitCounts:
             uuid.uuid4(), cam, activity, at, json.dumps(attrs), expires))
 
     def _series(self, cam, minutes=60, tripwire=None, offset=0):
-        from backend.services import entry_exit as ee
+        from backend.services.events import entry_exit as ee
 
         win = ee.window(minutes, datetime.now(timezone.utc), offset)
 
@@ -421,7 +421,7 @@ class TestAssistantAggregates:
     """The Assistant counts the canonical records, including open/closed retries."""
     def _run(self, **changes):
         from backend.models import Camera
-        from backend.services import ai_events
+        from backend.services.events import ai_events
         from backend.services.search_assistant import tools
         from sqlalchemy import select
         plan = {'tool': 'count_events', 'cameras': None, 'activities': None,
@@ -481,7 +481,7 @@ class TestAssistantAggregates:
 
     def test_alias_migration_and_older_client_preservation(self, cams):
         from backend.models import ActivityTypesBody, AnalyticsActivityType
-        from backend.routers.cameras import replace_activity_types
+        from backend.routers.camera_analytics import replace_activity_types
         from sqlalchemy import select
         async def run(session):
             row = (await session.execute(select(AnalyticsActivityType).limit(1))).scalar_one()

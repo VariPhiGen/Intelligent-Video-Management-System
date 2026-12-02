@@ -27,7 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import (Camera, CameraStage, PeopleDistributionHour,
                       PeopleDistributionSample)
-from . import detection_engine, retention_units
+from backend.services.analytics import detection_engine
+from backend.services import retention_units
 
 log = structlog.get_logger(__name__)
 

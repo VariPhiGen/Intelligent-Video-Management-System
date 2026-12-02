@@ -1,6 +1,6 @@
 """heatmap_runtime.py — one heat session per camera: when it accumulates, when it renders.
 
-The activity (`activities/Heatmap_overlay.py`) decides WHICH points are heat.
+The activity (`activities/heatmap_overlay.py`) decides WHICH points are heat.
 This decides WHETHER a camera is accumulating at all, WHICH session the heat
 belongs to, and WHEN a picture is made. It is separate so the lifecycle can be
 tested without frames, a detector or a tracker.

@@ -25,7 +25,7 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { CAMERAS, ONVIF } from './env';
+import { CAMERAS, ONVIF, container } from './env';
 
 const run = promisify(execFile);
 
@@ -164,7 +164,7 @@ export async function seedResolvedSubTrack(
   which: keyof typeof CAMERAS,
 ): Promise<string> {
   const cam = CAMERAS[which];
-  const urlRaw = `rtsp://${cam.container}:8554/${cam.path}-sub`;
+  const urlRaw = `rtsp://${cam.host}:8554/${cam.path}-sub`;
   const subTrack = {
     url_raw: urlRaw,
     codec: 'h264',
@@ -179,7 +179,7 @@ export async function seedResolvedSubTrack(
     probed_at: new Date().toISOString(),
   };
   await docker([
-    'exec', 'vms_postgres',
+    'exec', container('postgres'),
     'psql', '-U', 'rtsp', '-d', 'rtsp_relay', '-v', 'ON_ERROR_STOP=1', '-c',
     `UPDATE cameras SET sub_track = '${JSON.stringify(subTrack)}'::jsonb ` +
     `WHERE slug = '${slug}'`,
@@ -190,7 +190,7 @@ export async function seedResolvedSubTrack(
 /** The camera's own RTSP URL — what a real ONVIF device would advertise. */
 export function cameraRtspUrl(which: keyof typeof CAMERAS): string {
   const cam = CAMERAS[which];
-  return `rtsp://${cam.container}:8554/${cam.path}`;
+  return `rtsp://${cam.host}:8554/${cam.path}`;
 }
 
 /**
@@ -223,8 +223,76 @@ export async function onvifSimIp(): Promise<string> {
  * because a scan in flight should not be torn out from under itself.
  */
 export async function clearScanJob(): Promise<void> {
-  await docker(['exec', 'vms_redis', 'valkey-cli', 'DEL', 'discovery:scan:job'])
+  await docker(['exec', container('redis'), 'valkey-cli', 'DEL', 'discovery:scan:job'])
     .catch(async () => {
-      await docker(['exec', 'vms_redis', 'redis-cli', 'DEL', 'discovery:scan:job']);
+      await docker(['exec', container('redis'), 'redis-cli', 'DEL', 'discovery:scan:job']);
     });
+}
+
+/** psql against the api's database, inside the stack. Returns stdout, unaligned. */
+async function psql(sql: string): Promise<string> {
+  return docker([
+    'exec', container('postgres'),
+    'psql', '-U', 'rtsp', '-d', 'rtsp_relay', '-v', 'ON_ERROR_STOP=1', '-tA', '-c', sql,
+  ], 30_000);
+}
+
+/**
+ * Make one activity addable on AI Config, as the analytics registry would.
+ *
+ * WHY THIS IS AN INTERVENTION, NOT A SHORTCUT. AI Config only accepts an
+ * activity whose catalog row is `available`, and only the analytics service's
+ * registry (GET /activities, copied in by analytics_client.sync_activity_catalog)
+ * makes a row available. Analytics is a `--profile analytics` service with an
+ * ML image, so the E2E stack does not start it, and the catalog stays at the
+ * migrations' `unregistered`. This writes the row the sync would have written,
+ * from the activity's own definition, so a journey can test what happens AFTER
+ * an activity is configured. It does not prove the registry sync itself: that
+ * is analytics_client's and activity_catalog's unit and *_db.py suites.
+ *
+ * The sync cannot undo it mid-run: with analytics unreachable,
+ * fetch_activity_definitions returns None and sync_catalog is never called.
+ *
+ * Returns a function that puts the row back as it was (deleted, if it did not
+ * exist), so the journey leaves the catalog as it found it.
+ */
+export async function seedAvailableActivity(def: {
+  key: string; label: string; color: string; zoneRule: 'optional' | 'required' | 'tripwire';
+}): Promise<() => Promise<void>> {
+  if (!/^[a-z0-9_]+$/.test(def.key)) throw new Error(`unexpected activity key ${def.key}`);
+  const before = (await psql(
+    `SELECT status || ',' || zone_rule FROM analytics_activity_types WHERE key = '${def.key}'`,
+  )).trim();
+  const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
+  await psql(
+    'INSERT INTO analytics_activity_types (key, label, color, sort_order, params_schema, status, zone_rule) '
+    + `VALUES (${q(def.key)}, ${q(def.label)}, ${q(def.color)}, `
+    + `(SELECT COALESCE(MAX(sort_order), -1) + 1 FROM analytics_activity_types), '[]'::jsonb, 'available', ${q(def.zoneRule)}) `
+    + `ON CONFLICT (key) DO UPDATE SET status = 'available', zone_rule = ${q(def.zoneRule)}`,
+  );
+  return async () => {
+    if (!before) {
+      await psql(`DELETE FROM analytics_activity_types WHERE key = ${q(def.key)}`);
+      return;
+    }
+    const [status, zoneRule] = before.split(',');
+    await psql(`UPDATE analytics_activity_types SET status = ${q(status)}, zone_rule = ${q(zoneRule)} `
+      + `WHERE key = ${q(def.key)}`);
+  };
+}
+
+/** The webhook receiver on the bridge (fixtures/webhook-sink). */
+const SINK = container('webhook-sink');
+
+/** Every request a webhook destination has sent the receiver, oldest first. */
+export async function webhookReceived(): Promise<{ path: string; headers: Record<string, string>; body: any }[]> {
+  const out = await docker(['exec', SINK, 'python3', '-c',
+    "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8080/received').read().decode())"]);
+  return JSON.parse(out.trim());
+}
+
+/** Forget what the receiver holds, so a test reads only its own requests. */
+export async function clearWebhook(): Promise<void> {
+  await docker(['exec', SINK, 'python3', '-c',
+    "import urllib.request;urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8080/received',method='DELETE')).read()"]);
 }

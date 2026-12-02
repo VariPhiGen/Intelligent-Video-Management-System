@@ -102,7 +102,7 @@ def test_sub_suffix_guard_is_independent_of_the_slug_pattern():
     camera to collide with another camera's sub track."""
     import re
 
-    import backend.models as m
+    import backend.models.validators as m  # where _SLUG_VALID lives
     original = m._SLUG_VALID
     try:
         m._SLUG_VALID = re.compile(r"^[a-z0-9][a-z0-9_\-]*$")   # underscores allowed

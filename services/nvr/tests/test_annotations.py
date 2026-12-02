@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from api import server                                          # noqa: E402
+from api import annotations_api, server                                          # noqa: E402
 from storage.index import Segment, SegmentIndex                 # noqa: E402
 
 CAMERA = "gate-cam"
@@ -57,7 +57,7 @@ def _save(class_key="forklift", **kw):
                   bbox_x=10.0, bbox_y=20.0, bbox_w=30.0, bbox_h=40.0,
                   frame_width=1920, frame_height=1080, image=_Upload())
     kwargs.update(kw)
-    return asyncio.run(server.save_annotation(**kwargs))
+    return asyncio.run(annotations_api.save_annotation(**kwargs))
 
 
 def test_the_class_reaches_the_response_and_the_sidecar(wired):
@@ -85,7 +85,7 @@ def test_delete_removes_the_image_and_the_sidecar(wired):
     sidecar = image.with_suffix(".json")
     assert image.exists() and sidecar.exists()
 
-    out = asyncio.run(server.delete_annotation(meta["id"]))
+    out = asyncio.run(annotations_api.delete_annotation(meta["id"]))
     assert out == {"deleted": True}
     assert not image.exists() and not sidecar.exists()
 
@@ -93,28 +93,28 @@ def test_delete_removes_the_image_and_the_sidecar(wired):
 def test_deleting_something_already_gone_is_not_an_error(wired):
     """camera-mgmt drives deletion and retries a failed pass. A retry that
     404s would strand the very row the sweep is trying to clear."""
-    out = asyncio.run(server.delete_annotation(uuid.uuid4().hex))
+    out = asyncio.run(annotations_api.delete_annotation(uuid.uuid4().hex))
     assert out == {"deleted": False}
 
 
 def test_a_malformed_id_is_refused(wired):
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(server.delete_annotation("../../etc/passwd"))
+        asyncio.run(annotations_api.delete_annotation("../../etc/passwd"))
     assert exc.value.status_code == 422
 
 
 def test_list_returns_the_sidecars(wired):
     _save("forklift")
     _save("pallet")
-    out = asyncio.run(server.list_annotations(camera=CAMERA))
+    out = asyncio.run(annotations_api.list_annotations(camera=CAMERA))
     assert sorted(a["class_key"] for a in out["annotations"]) == ["forklift",
                                                                  "pallet"]
 
 
 def test_list_can_filter_by_capture_time(wired):
     _save("forklift")
-    out = asyncio.run(server.list_annotations(camera=CAMERA, since=4102444800.0))
+    out = asyncio.run(annotations_api.list_annotations(camera=CAMERA, since=4102444800.0))
     assert out["annotations"] == []
 
 
@@ -122,12 +122,12 @@ def test_an_unreadable_sidecar_is_skipped_not_fatal(wired):
     """One corrupt file must not stop the adoption pass reading the rest."""
     meta = _save("forklift")
     (wired / CAMERA / "9999_deadbeef.json").write_text("{not json")
-    out = asyncio.run(server.list_annotations(camera=CAMERA))
+    out = asyncio.run(annotations_api.list_annotations(camera=CAMERA))
     assert [a["id"] for a in out["annotations"]] == [meta["id"]]
 
 
 def test_the_image_is_served_back(wired):
     meta = _save("forklift")
-    resp = asyncio.run(server.annotation_image(meta["id"]))
+    resp = asyncio.run(annotations_api.annotation_image(meta["id"]))
     assert resp.media_type == "image/jpeg"
     assert resp.body.startswith(b"\xff\xd8")

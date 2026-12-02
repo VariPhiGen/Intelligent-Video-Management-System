@@ -24,8 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.crypto import encrypt  # noqa: E402
 from backend.models import onvif_host  # noqa: E402
-from backend.routers import cameras as cam_router  # noqa: E402
-from backend.services.onvif_media import OnvifError  # noqa: E402
+from backend.routers import camera_onvif as cam_router  # noqa: E402
+from backend.services.onvif.onvif_media import OnvifError  # noqa: E402
 
 
 # ── onvif_host(): the pure scheme-building function ────────────────────────
@@ -90,6 +90,18 @@ class _DB:
     async def commit(self): self.commits += 1
 
 
+# The save is audited (test_onvif_audit.py pins the row); here the audit call
+# only has to be harmless, so it is stubbed and a bare request stands in.
+_REQ = SimpleNamespace(headers={}, query_params={})
+
+
+def _stub_audit(monkeypatch):
+    async def principal(request): return SimpleNamespace(roles=["admin"])
+    async def record(*a, **kw): return None
+    monkeypatch.setattr(cam_router, "get_principal", principal)
+    monkeypatch.setattr(cam_router.audit_svc, "record", record)
+
+
 @pytest.mark.asyncio
 async def test_verify_and_save_probes_https_when_the_operator_checks_the_box(monkeypatch):
     """The bug this fixes: a camera whose ONVIF needs HTTPS 502'd forever
@@ -112,11 +124,12 @@ async def test_verify_and_save_probes_https_when_the_operator_checks_the_box(mon
     monkeypatch.setattr(cam_router, "_get_camera_or_404", get_cam)
     monkeypatch.setattr(cam_router.onvif_device, "verify_device", verify_device)
     monkeypatch.setattr(cam_router.onvif_ptz, "probe", probe)
+    _stub_audit(monkeypatch)
 
     body = cam_router.OnvifCredentialsBody(
         username="admin", password="secret", onvif_port=443, onvif_use_https=True,
     )
-    result = await cam_router.set_onvif_credentials(cam.id, body, _DB())
+    result = await cam_router.set_onvif_credentials(cam.id, body, _REQ, _DB())
 
     assert seen.verify_host == "https://192.168.0.127"
     assert seen.probe_host == "https://192.168.0.127"
@@ -144,9 +157,10 @@ async def test_verify_and_save_keeps_plain_http_by_default(monkeypatch):
     monkeypatch.setattr(cam_router, "_get_camera_or_404", get_cam)
     monkeypatch.setattr(cam_router.onvif_device, "verify_device", verify_device)
     monkeypatch.setattr(cam_router.onvif_ptz, "probe", probe)
+    _stub_audit(monkeypatch)
 
     body = cam_router.OnvifCredentialsBody(username="admin", password="secret")
-    result = await cam_router.set_onvif_credentials(cam.id, body, _DB())
+    result = await cam_router.set_onvif_credentials(cam.id, body, _REQ, _DB())
 
     assert seen.verify_host == "192.168.0.127"
     assert cam.onvif_use_https is False
@@ -158,7 +172,7 @@ def test_onvif_error_is_never_blank():
     502)". The class name at least says whether it was TLS, a refused connection or a timeout."""
     import asyncio
 
-    from backend.services import onvif_media
+    from backend.services.onvif import onvif_media
 
     class SSLZeroReturnError(Exception):
         pass

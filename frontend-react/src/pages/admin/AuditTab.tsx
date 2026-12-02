@@ -41,6 +41,13 @@ export function formatAction(e: AuditEntry): string {
     case 'camera.config_changed':
       return `Camera config changed${d.section ? ` · ${d.section}` : ''}${searchChange(d.search)}${suffix}`;
     case 'camera.masks_changed': return `Privacy masks changed${suffix}`;
+    // "Requested": the camera accepted the reboot; coming back is the health
+    // monitor's to report, not this row's.
+    case 'camera.reboot_requested': return `Camera reboot requested${suffix}`;
+    case 'camera.time_synced':
+      return `Camera clock synced${typeof d.skew_before_seconds === 'number'
+        ? ` · was ${Math.abs(d.skew_before_seconds).toFixed(1)} s ${d.skew_before_seconds > 0 ? 'ahead' : 'behind'}`
+        : ''}${suffix}`;
     case 'camera.created': return `Camera added${suffix}`;
     case 'camera.deleted': return `Camera deleted${suffix}`;
     case 'retention.changed':

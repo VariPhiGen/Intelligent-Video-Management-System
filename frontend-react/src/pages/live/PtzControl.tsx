@@ -20,7 +20,8 @@ import { useAuth } from '@/lib/auth';
 import { useToast } from '@/components/Toast';
 import { PtzPad, PtzSpeed } from '@/components/PtzPad';
 import {
-  accumulatedZoomStep, boxToCentre, can, framePoint, grabFrame, pictureRect, ptzApi, usePtzCapabilities, waitForSettle,
+  accumulatedZoomStep, boxToCentre, can, framePoint, grabFrame, pictureRect, ptzApi, refreshPtzState, usePtzCapabilities,
+  waitForSettle,
 } from '@/lib/ptz';
 import type { Camera, PtzPreset } from '@/lib/types';
 
@@ -59,9 +60,16 @@ export function PtzControl({ cam, sectionStyle }: {
     // first press after any pause visibly lags and every later press doesn't
     // — which reads as flaky, not slow. GetStatus is the cheapest call that
     // builds it; the config tab gets the same effect from its status poll.
-    ptzApi.status(cam.id).catch(() => { /* warm-up only — outcome irrelevant */ });
+    // Through the shared status (usePtzState in lib/ptz.ts): the answer also
+    // gives the pad its zoom scale, and a request already in flight is reused.
+    void refreshPtzState(cam.id);
     return () => { alive = false; };
   }, [cam.id, live]);
+
+  // A preset the camera has lost (a reset, a replacement) can't be recalled:
+  // offering it here only produced a camera error. It is restored or forgotten
+  // on the PTZ page.
+  const quick = (presets || []).filter(p => !p.missing_on_camera).slice(0, 8);
 
   // A fixed camera says nothing. Every other "no" is actionable, so it speaks.
   if (!live) {
@@ -101,9 +109,9 @@ export function PtzControl({ cam, sectionStyle }: {
                 onError={m => toast(m, 'err')} />
         <PtzSpeed value={speed} onChange={setSpeed} />
 
-        {presets !== null && presets.length > 0 && (
+        {quick.length > 0 && (
           <div className="ptz-presets">
-            {presets.slice(0, 8).map(p => (
+            {quick.map(p => (
               <button key={p.token} type="button" className="ptz-preset"
                       title={`Go to ${p.name || p.token}`}
                       onClick={() => ptzApi.gotoPreset(cam.id, p.token, speed)
@@ -155,7 +163,12 @@ export function PtzControl({ cam, sectionStyle }: {
  * gets the old fixed nudge server-side, and the layer says once that Calibrate (PTZ settings) makes it exact.
  *
  * Click vs. drag is raw screen distance at release (DRAG_THRESHOLD_PX). A drawn box zooms so its larger side
- * fills the frame; right-click zooms out by half; the wheel stays a relative zoom step (no point to centre on).
+ * fills the frame; right-click zooms out by half; Ctrl/⌘ + wheel (or a trackpad pinch) is a relative zoom step.
+ *
+ * WHEEL NEEDS CTRL / ⌘ (2026-11-06): a plain wheel over the picture used to zoom the camera — so just scrolling the page
+ * past the live view moved it, which counts as a person taking the camera: the patrol paused "admin has the
+ * camera" (KEC, nobody touched it). A plain wheel now scrolls the page and says once how to zoom; the zoom listener
+ * is a native non-passive one, so Ctrl + wheel zooms the CAMERA, not the browser page.
  */
 const DRAG_THRESHOLD_PX = 10;
 const DEAD_ZONE = 0.03;            // a click this close to centre is a mis-click, not a request to nudge
@@ -195,9 +208,12 @@ export function PtzClickLayer({ cam, speed = 0.6 }: { cam: Camera; speed?: numbe
   const [busy, setBusy] = useState(false);
   const [marker, setMarker] = useState<{ x: number; y: number } | null>(null);
   const [dragBox, setDragBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const [wheelHint, setWheelHint] = useState(false);
+  const layerRef = useRef<HTMLDivElement | null>(null);
   const busyRef = useRef(false);
   const zoomAccumRef = useRef(0);
   const zoomTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wheelHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The rect is captured once at pointerdown, not re-queried on every
   // pointermove — the video panel doesn't resize mid-drag, and re-querying
   // per move event is needless layout work on what can be a fast-firing event.
@@ -214,6 +230,18 @@ export function PtzClickLayer({ cam, speed = 0.6 }: { cam: Camera; speed?: numbe
     mountedRef.current = false;
     if (zoomTimerRef.current) clearTimeout(zoomTimerRef.current);
   }, []);
+
+  // Native, non-passive: React's wheel listener is passive, so its preventDefault can't stop Ctrl + wheel zooming the page.
+  const onWheelRef = useRef(onWheel);
+  onWheelRef.current = onWheel;
+  useEffect(() => {
+    const el = layerRef.current;
+    if (!el || !canWheel) return;
+    const h = (e: WheelEvent) => onWheelRef.current(e);
+    el.addEventListener('wheel', h, { passive: false });
+    return () => el.removeEventListener('wheel', h);
+  }, [canWheel, canPtz, caps?.supported]);
+  useEffect(() => () => { if (wheelHintTimer.current) clearTimeout(wheelHintTimer.current); }, []);
 
   if (!canPtz || !caps?.supported || (!canCentre && !canZoom)) return null;
 
@@ -309,9 +337,15 @@ export function PtzClickLayer({ cam, speed = 0.6 }: { cam: Camera; speed?: numbe
     send({ ...p, zoom_factor: RIGHT_CLICK_ZOOM_OUT }, { x: e.clientX - r.left, y: e.clientY - r.top }, true);
   }
 
-  function onWheel(e: React.WheelEvent<HTMLDivElement>) {
+  function onWheel(e: WheelEvent) {
     if (!canWheel || dragRef.current) return;   // a drag in progress owns the gesture — see onPointerUp
-    e.preventDefault();
+    if (!(e.ctrlKey || e.metaKey)) {            // a plain wheel scrolls the page; the camera stays put
+      setWheelHint(true);
+      if (wheelHintTimer.current) clearTimeout(wheelHintTimer.current);
+      wheelHintTimer.current = setTimeout(() => setWheelHint(false), 1500);
+      return;
+    }
+    e.preventDefault();                          // Ctrl + wheel would otherwise zoom the browser page
     zoomAccumRef.current += e.deltaY;
     if (zoomTimerRef.current) clearTimeout(zoomTimerRef.current);
     zoomTimerRef.current = setTimeout(() => {
@@ -322,10 +356,11 @@ export function PtzClickLayer({ cam, speed = 0.6 }: { cam: Camera; speed?: numbe
     }, ZOOM_DEBOUNCE_MS);
   }
 
+  const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl';
   const title = canCentre && canZoom
-      ? 'Click to centre, drag to zoom into an area, right-click to zoom out, or scroll to zoom'
+      ? `Click to centre, drag to zoom into an area, right-click to zoom out, or ${mod} + scroll to zoom`
     : canCentre ? 'Click to centre the camera on this point'
-    : 'Scroll to zoom, or right-click to zoom out';   // canZoom must be true to render at all here
+    : `${mod} + scroll to zoom, or right-click to zoom out`;   // canZoom must be true to render at all here
 
   return (
     <div
@@ -335,10 +370,11 @@ export function PtzClickLayer({ cam, speed = 0.6 }: { cam: Camera; speed?: numbe
       onPointerUp={canCentre ? onPointerUp : undefined}
       onPointerCancel={canCentre ? onPointerCancel : undefined}
       onLostPointerCapture={canCentre ? onPointerCancel : undefined}
-      onWheel={canWheel ? onWheel : undefined}
+      ref={layerRef}
       onContextMenu={canZoom ? onContextMenu : undefined}
       title={title}
     >
+      {wheelHint && <span className="ptz-wheel-hint">Hold {mod} and scroll to zoom the camera</span>}
       {dragBox && <span className="ptz-drag-box" style={dragBox} />}
       {marker && <span className="ptz-click-marker" style={{ left: marker.x, top: marker.y }} />}
     </div>

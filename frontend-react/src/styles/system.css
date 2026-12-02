@@ -442,23 +442,19 @@ html[data-theme="dark"] .btn-danger, html[data-theme="dark"] .btn-ok { color: #0
   font-size: 15px; font-weight: 700;
 }
 /* Brand mark used by the shared <Logo> — theme-aware master images.
-   --brand-size sets the HEIGHT; width follows each master's own aspect ratio
-   via --brand-aspect. Both SVG masters are the square 48x48 badge, so the
-   aspect stays 1 in both themes. (The PNG wordmark variant is NOT square —
-   675x370 — so switching the url() extensions back also means restoring
-   --brand-aspect: 1.824 on the dark override.) No radius or shadow: both
-   masters draw their own rounded tile. */
+   --brand-size sets the height; width follows variphi-mark.svg's 380:400 aspect
+   ratio. Both themes use the same SVG. */
 .brand-mark {
-  --brand-aspect: 1;
+  --brand-aspect: 0.95;
   height: var(--brand-size, 32px);
   width: calc(var(--brand-size, 32px) * var(--brand-aspect));
   min-width: calc(var(--brand-size, 32px) * var(--brand-aspect));
   flex-shrink: 0; display: inline-block;
-  background: url('../assets/logo-light.svg') center / contain no-repeat;
+  background: url('../assets/variphi-mark.svg') center / contain no-repeat;
 }
 html[data-theme="dark"] .brand-mark {
-  --brand-aspect: 1;
-  background-image: url('../assets/logo-dark.svg');
+  --brand-aspect: 0.95;
+  background-image: url('../assets/variphi-mark.svg');
 }
 
 nav { padding: var(--s3) var(--s3) var(--s4); overflow-y: auto; flex: 1; }
@@ -509,6 +505,27 @@ nav a.active .nav-soon { color: var(--accent2); border-color: var(--accentEdge);
   border: 1px solid var(--border); border-radius: var(--r-full);
 }
 html[data-theme="dark"] .nav-count { background: var(--n3); }
+/* A denied feature stays in the rail, quieter, with a lock where a count
+   would sit. Still a link: it opens the LockedFeature page that says why. */
+nav a.locked { color: var(--dim); }
+nav a.locked .nav-glyph { opacity: .6; }
+nav a.locked:hover { color: var(--text2); }
+nav a.locked.active { color: var(--text2); box-shadow: inset 2px 0 0 var(--border3); }
+nav a.locked.active .nav-glyph { color: var(--dim); }
+.nav-lock { margin-left: auto; display: inline-flex; color: var(--dim); }
+/* Icon-only rail and phone strip: the label is gone, so the lock becomes a
+   badge on the icon's corner rather than disappearing with it. */
+@media (max-width: 1180px) {
+  nav a.locked { position: relative; }
+  nav a.locked .nav-lock {
+    display: inline-flex; position: absolute; top: 2px; right: 2px; margin: 0;
+    padding: 2px; border-radius: 50%; background: var(--surface); color: var(--muted);
+  }
+  nav a.locked .nav-lock svg { width: 11px; height: 11px; }
+}
+@media (max-width: 720px) {
+  nav a.locked.active { box-shadow: inset 0 2px 0 var(--border3); }
+}
 
 .rail-foot { border-top: 1px solid var(--border); padding: var(--s2) var(--s3) var(--s3); }
 .user-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px 6px 6px; border-radius: var(--r-md); }
@@ -1109,6 +1126,74 @@ label:has(input), label:has(select), label:has(textarea) {
 .coming-soon .cs-chips { display: flex; gap: var(--s2); flex-wrap: wrap; justify-content: center; margin-bottom: var(--s5); }
 .coming-soon .chip { cursor: default; }
 .coming-soon .cs-note { margin-top: var(--s6); font-size: 13px; color: var(--dim); line-height: 1.7; }
+
+/* ── Locked feature ──────────────────────────────────────────────────────── */
+/* A thumbnail-sized video tile under a privacy mask beside the heading (the
+   console's picture of "this exists, you are not cleared to see it"), then the
+   access request written out with a Copy button, then who is signed in. The
+   tile is video-black in both themes, as every video surface here is. */
+.locked-feature { max-width: 640px; margin: 6vh auto var(--s8); display: grid; gap: var(--s5); }
+.lf-head { display: grid; grid-template-columns: 152px minmax(0, 1fr); gap: var(--s5); align-items: center; }
+.lf-tile {
+  position: relative; aspect-ratio: 16 / 9; max-width: 100%;
+  border-radius: var(--r-lg); overflow: hidden; isolation: isolate;
+  background: radial-gradient(120% 90% at 50% 40%, #1A2230 0%, #0B1017 60%, #05080B 100%);
+  box-shadow: 0 6px 18px -8px rgba(5, 8, 11, .45);
+}
+/* On a dark page the tile's edge would dissolve into the background. */
+html[data-theme="dark"] .lf-tile { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .07); }
+/* The feature, as if on screen behind the mask: present but unreadable. */
+.lf-ghost {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: #8FA3BF; opacity: .22; filter: blur(2px);
+}
+/* The privacy mask itself: the hatch an NVR draws over a masked region. */
+.lf-mask {
+  position: absolute; inset: 0;
+  background: repeating-linear-gradient(-45deg,
+    rgba(255, 255, 255, .055) 0 8px, transparent 8px 18px);
+}
+.lf-seal {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 34px; height: 34px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; background: rgba(255, 255, 255, .1);
+  border: 1px solid rgba(255, 255, 255, .22);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.lf-intro { display: grid; gap: 6px; min-width: 0; }
+.locked-feature h2 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.015em; line-height: 1.25; text-wrap: balance; }
+.lf-desc { margin: 0; color: var(--text2); font-size: 14.5px; line-height: 1.55; }
+.lf-why { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+.lf-why strong { color: var(--text2); font-weight: 600; }
+
+/* The request: shown, not hidden behind the button, so the user sees what they
+   would send and can select it by hand when copying is refused. */
+.lf-request { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-xl); overflow: hidden; }
+.lf-request-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3);
+  padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border);
+}
+.lf-request-head h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text2); }
+.lf-request-head .btn.lf-copied { background: var(--greenSoft); color: var(--green); border-color: transparent; }
+.lf-message {
+  margin: 0; padding: var(--s4); background: var(--surface2);
+  font-size: 13.5px; line-height: 1.6; color: var(--text2); user-select: text;
+}
+.lf-note { margin: 0; padding: 10px var(--s4); border-top: 1px solid var(--border); font-size: 13px; line-height: 1.5; color: var(--dim); }
+.lf-note kbd {
+  font-family: var(--mono); font-size: 11.5px; padding: 0 5px; border-radius: var(--r-xs);
+  border: 1px solid var(--border2); background: var(--surface2); color: var(--text2);
+}
+.lf-who { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); font-size: 13px; color: var(--dim); }
+.lf-who strong { color: var(--text2); font-weight: 600; }
+.lf-who-roles { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+@media (max-width: 720px) {
+  .locked-feature { margin-top: var(--s4); }
+  .lf-head { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+  .lf-tile { width: 168px; }
+  .locked-feature h2 { font-size: 20px; }
+}
 
 /* ══ RESPONSIVE SHELL ════════════════════════════════════════════════════ */
 /* Mid-width: the rail folds to icons so the workspace keeps its columns. Each

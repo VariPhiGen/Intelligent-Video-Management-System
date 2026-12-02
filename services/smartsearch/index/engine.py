@@ -109,6 +109,11 @@ class IndexEngine:
         #: takes it again. Never taken by the pool, so it adds no cycle.
         self._slug_locks: dict[str, threading.RLock] = {}
         self._slug_guard = threading.Lock()
+        #: Serialises telling the pool whether any camera is registered. Taken
+        #: with no engine lock held, and held across the call into the pool,
+        #: which is safe because `want_ingest` only records intent and the pool
+        #: never takes this lock. See _sync_wanted.
+        self._want_lock = threading.Lock()
         #: Producers that have announced themselves, by name. See
         #: note_producer: this is what turns "the index stopped growing" from
         #: a silent condition into a reported one.
@@ -276,7 +281,7 @@ class IndexEngine:
             # OUTSIDE the lock — see the lock-order rule at the top. Returns
             # immediately; the warm-up runs on its own thread and comes back
             # through _on_pipeline.
-            self._pool.want_ingest(True)
+            self._sync_wanted()
         log.info("camera added slug=%s", slug)
         return entry
 
@@ -344,14 +349,36 @@ class IndexEngine:
                 pipeline.forget_domains(slug)
         if last:
             # Outside the slug lock too — see the lock-order rule above.
-            self._pool.want_ingest(False)
+            self._sync_wanted()
         log.info("camera removed slug=%s", slug)
         return True
+
+    def _sync_wanted(self) -> None:
+        """Tell the pool whether any camera is registered NOW.
+
+        THE TRUTH, NOT THE TRANSITION. The add and remove paths decide "first
+        in" or "last out" under the engine lock but call the pool after
+        releasing it, so two threads can deliver their calls in the opposite
+        order to their changes: "first in" lands, then a stale "last out", and
+        the pool sits idle with every camera registered, never warming. The
+        pool used to hide this by accident: its lock was held across the model
+        load, which happened to keep these calls in order. Once that lock stopped
+        being held across the load, the churn test caught it about once in
+        thirty runs.
+
+        Reading the count and delivering it under one lock makes order
+        irrelevant: whichever call is delivered last read the count after every
+        change made before it. Same shape as ModelPool._notify.
+        """
+        with self._want_lock:
+            with self._lock:
+                wanted = bool(self._cameras)
+            self._pool.want_ingest(wanted)
 
     def stop_all(self) -> None:
         with self._lock:
             entries = list(self._cameras.values())
             self._cameras.clear()
         if entries:
-            self._pool.want_ingest(False)
+            self._sync_wanted()
         self._pool.stop()

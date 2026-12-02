@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import StubSession
-from backend.services import entry_exit as ee
+from backend.services.events import entry_exit as ee
 
 URL = "/api/analytics/events/entry-exit"
 NOW = datetime(2026, 9, 15, 10, 7, 13, tzinfo=timezone.utc)

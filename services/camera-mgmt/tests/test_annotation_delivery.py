@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from backend.crypto import encrypt
 from backend.models import QaSinkConfigBody, QaSinkConfigResponse, QaPublishOutbox
-from backend.services import qa_sink
+from backend.services.quality import qa_sink
 from backend.services.annotation_delivery import DeliveryError, post_webhook, serialize, retry_delay
 from test_qa_sink_payload import _config, _payload, ANNOTATION_ID
 

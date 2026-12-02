@@ -4,13 +4,18 @@ import json
 from dataclasses import dataclass
 
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from ...config import settings
 from ...crypto import decrypt, encrypt
 from ...models import SearchPlannerSettings
 from .providers.base import Runtime, local_endpoint
 from .schemas import PlannerConfig, PlannerError, SettingsUpdate
+
+
+async def lock(db):
+    """Serialise singleton creation and concurrent updates (transaction-scoped)."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(637063)"))
 
 
 async def row(db, lock=False):

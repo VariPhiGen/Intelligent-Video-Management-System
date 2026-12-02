@@ -75,7 +75,8 @@ describe('AnnotationsTab', () => {
     api();
     render(<AnnotationsTab />);
     const strip = await screen.findByTestId('ann-counts');
-    expect(within(strip).getByText('12')).toBeInTheDocument();
+    // Found, not got: the counts come from requests that finish after the strip.
+    expect(await within(strip).findByText('12')).toBeInTheDocument();
     expect(within(strip).getByText('3')).toBeInTheDocument();
     expect(within(strip).getByText(/15 total/)).toBeInTheDocument();
   });
@@ -88,7 +89,10 @@ describe('AnnotationsTab', () => {
                                          total: 12 } });
     render(<AnnotationsTab />);
     const strip = await screen.findByTestId('ann-counts');
-    const pallet = within(strip).getByText('pallet').closest('button')!;
+    // FIND, not get: the strip renders at once ("0 total") and the classes
+    // arrive from their own request after it, so a get raced that request and
+    // failed whenever the run was slow (it did in the open-core check).
+    const pallet = (await within(strip).findByText('pallet')).closest('button')!;
     expect(within(pallet).getByText('0')).toBeInTheDocument();
   });
 
@@ -99,7 +103,7 @@ describe('AnnotationsTab', () => {
     });
     render(<AnnotationsTab />);
     const strip = await screen.findByTestId('ann-counts');
-    await userEvent.click(within(strip).getByText('pallet').closest('button')!);
+    await userEvent.click((await within(strip).findByText('pallet')).closest('button')!);
     await waitFor(() => expect(
       a.called('GET /api/annotations?limit=60&offset=0&class_key=pallet')).toBe(true));
   });
@@ -233,7 +237,7 @@ describe('AnnotationsTab', () => {
     });
     render(<AnnotationsTab />);
     const strip = await screen.findByTestId('ann-counts');
-    await userEvent.click(within(strip).getByText('pallet').closest('button')!);
+    await userEvent.click((await within(strip).findByText('pallet')).closest('button')!);
     await waitFor(() => expect(
       a.called('GET /api/annotations?limit=60&offset=0&class_key=pallet')).toBe(true));
     expect(await screen.findByText(/nothing matches those filters/i))

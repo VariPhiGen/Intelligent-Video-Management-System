@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 PIL = pytest.importorskip("PIL")
 from PIL import Image, ImageFilter  # noqa: E402
 
-from backend.services import ptz_calibrate as cal  # noqa: E402
+from backend.services.ptz import ptz_calibrate as cal  # noqa: E402
 
 WORLD_W, WORLD_H = 4000, 1200      # the whole pan circle (-1..1) × the tilt range (-1..1)
 WIDE_FOV_W = 0.25                  # at zoom 0 the frame shows a quarter of the pan range ...

@@ -22,6 +22,7 @@ import { useActivityCatalog } from '../analytics/useActivityCatalog';
 import { dimHex, isAvailable, zoneOptional } from '../analytics/activities';
 import { ActivityRow } from '../analytics/ActivityRow';
 import { PreviewModal } from '../analytics/PreviewModal';
+import { activitiesBlocked, NEEDS_RECORDING } from './recordingGuard';
 import {
   buildActivitySave, defaultParams, readConfig, schedulePart,
   type EditActivity,
@@ -184,6 +185,9 @@ export function AiTab({ camera, motionState, onSaved, target = cameraTarget(came
   const canSave = activities.every(a => (a.regions.length > 0 || zoneOptional(byKey[a.type]))
       && a.regions.every(rid => !!regions[rid]))
     && invalidTypes.size === 0;
+  // Activities need recording (recordingGuard.ts); an empty list always saves,
+  // which is how a camera already running AI without recording gets out of it.
+  const needsRecording = activitiesBlocked(camera.recording, activities.length);
   const payload = useMemo(
     () => buildActivitySave(camera.analytics_config, activities, byKey),
     [camera.analytics_config, activities, byKey],
@@ -242,6 +246,22 @@ export function AiTab({ camera, motionState, onSaved, target = cameraTarget(came
         </div>
 
         {/* Blockers first, in the order they have to be cleared. */}
+        {camera.recording === false && (
+          <div className="cfg-note act-required" role="alert">
+            <span>●</span>
+            <span>
+              <b>Recording is off.</b> {NEEDS_RECORDING}{' '}
+              <a href={`#/cameras/config?cam=${camera.id}&tab=recording`}>Recording settings</a>
+              {activities.length > 0 && ' — or remove every activity and save.'}
+            </span>
+          </div>
+        )}
+        {camera.recording !== false && !!camera.recording_schedule && (
+          <div className="cfg-note">
+            <span>◷</span>
+            <span>Recording follows a schedule: AI events outside its hours have no frame or clip.</span>
+          </div>
+        )}
         {!catalog.length && (
           <div className="cfg-note act-required">
             <span>◇</span>
@@ -320,13 +340,15 @@ export function AiTab({ camera, motionState, onSaved, target = cameraTarget(came
         )}
 
         <div className="cfg-savebar">
-          <button className="btn-primary" disabled={savingActs || !canSave} onClick={saveActivities}>
+          <button className="btn-primary" disabled={savingActs || !canSave || needsRecording} onClick={saveActivities}>
             {savingActs ? 'Saving…' : 'Save configuration'}
           </button>
           <button className="btn-ghost" disabled={!activities.length} onClick={() => setPreviewOpen(true)}>
             Preview
           </button>
-          {invalidTypes.size > 0 ? (
+          {needsRecording ? (
+            <span className="cfg-hint warn">Turn recording on before saving activities</span>
+          ) : invalidTypes.size > 0 ? (
             <span className="cfg-hint warn">
               Fix the invalid JSON in {[...invalidTypes].map(t => byKey[t]?.label ?? t).join(', ')} before saving
             </span>
@@ -352,7 +374,7 @@ export function AiTab({ camera, motionState, onSaved, target = cameraTarget(came
           </div>
           <div className="panel-body">
             <div className="cov">
-              <PolygonEditor cameraId={camera.id} snapshotPath={target.snapshotPath} polygons={mapShapes} drawing={false} readOnly
+              <PolygonEditor cameraId={camera.id} snapshotPath={target.snapshotPath} onRetake={target.retakePicture} polygons={mapShapes} drawing={false} readOnly
                 onFinish={() => { /* read-only map — drawing lives in Zones & Analytics */ }} />
 
               {regionOrder.length > 0 && (

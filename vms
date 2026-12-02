@@ -267,4 +267,13 @@ case "$subcmd" in
   up | start | restart) bootstrap_env; preflight_boot ;;
 esac
 
+# The release being built, for System health (GET /api/version): the tag, plus
+# "-N-g<sha>" past it and "-dirty" with uncommitted changes, so the version says
+# exactly what was built. Only a build reads it; a checkout without git, or
+# without tags, leaves it empty and the UI says unknown. The shell wins.
+if [ -z "${VMS_VERSION:-}" ]; then
+  VMS_VERSION="$(git describe --tags --match 'v*' --dirty 2>/dev/null || true)"
+  export VMS_VERSION
+fi
+
 exec docker compose "${files[@]}" "$@"

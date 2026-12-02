@@ -20,6 +20,20 @@ COPY frontend-react/ ./
 RUN npm run build
 
 FROM python:3.11-slim@sha256:9534e5a8e315485d4061ed659af0fd78a284c015f9b73661b41d6bab25604534
+# Optional Debian mirror, for hosts where deb.debian.org is unusably slow (one
+# E2E host measured 21 KB/s there and 2.9 MB/s on mirrors.edge.kernel.org).
+# Empty, the default, leaves the base image's sources untouched. When set, only
+# the main archive moves. debian-security stays on deb.debian.org, because
+# general mirrors do not carry it. Example:
+#   APT_MIRROR=http://mirrors.edge.kernel.org/debian
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+      sed -i -E "s#https?://deb\.debian\.org/debian([[:space:]]|\$)#${APT_MIRROR}\1#" \
+        /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+      sed -i -E "s#https?://deb\.debian\.org/debian([[:space:]]|\$)#${APT_MIRROR}\1#" \
+        /etc/apt/sources.list 2>/dev/null; \
+    fi; true
+
 # Install system dependencies:
 #   - ffmpeg: used by the snapshot endpoint (one-shot frame extraction)
 #   - libpq-dev: required by asyncpg native extensions
@@ -56,7 +70,7 @@ COPY --from=ui-build /ui/dist/ frontend_dist/
 # ver20 media WSDL bundle (media2.wsdl + a fresh onvif.xsd/common.xsd — the
 # pinned lib's predate Media2 types like StringList — plus every transitive
 # schema import). The files are byte-identical to upstream; the URL→file mapping
-# that keeps zeep off the network lives in backend/services/onvif_wsdl_transport.py,
+# that keeps zeep off the network lives in backend/services/onvif/onvif_wsdl_transport.py,
 # NOT in rewritten schemaLocation attributes (see NOTICE §4). onvif_media.py reads
 # it via ONVIF_MEDIA2_WSDL; the ver10 discovery path keeps using the library's own
 # bundle untouched.
@@ -89,6 +103,12 @@ USER relay
 # Documentation only; the real listen port follows $API_PORT (see CMD). Under
 # compose the `command:` overrides this CMD anyway.
 EXPOSE 8091
+
+# Release this image was built from (`./vms` passes `git describe --tags`;
+# empty when built any other way). Declared last, so a new version rebuilds
+# only this layer. Read by GET /api/version.
+ARG VMS_VERSION=""
+ENV VMS_VERSION=$VMS_VERSION
 
 # Shell form so $API_PORT expands at runtime; defaults to 8091 when unset.
 CMD ["/bin/sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${API_PORT:-8091} --workers 4 --loop uvloop --access-log"]

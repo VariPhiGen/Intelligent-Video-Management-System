@@ -7,7 +7,7 @@
  *
  * A continuous move latches: the camera keeps panning until something stops it.
  * The backend has its own guards (an ONVIF Timeout on the command and a
- * server-side watchdog — see services/ptz_control.py), and those are what make
+ * server-side watchdog — see services/ptz/ptz_control.py), and those are what make
  * a crashed tab safe. This module's job is to not need them in the normal case:
  *
  *   • a held direction re-issues every HEARTBEAT_MS, comfortably inside the
@@ -21,7 +21,7 @@
  * bound to the pad even when the cursor slides off it, which is exactly what
  * happens when someone swings a camera hard left.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { apiFetch } from './api';
 import type { Camera, PtzArchivedView, PtzCapabilities, PtzPreset } from './types';
 
@@ -371,6 +371,123 @@ export function percentSteps(range: [number, number]): { label: string; zoom: nu
   ];
 }
 
+/** GET /ptz/status. `zoom_stale`: GetStatus faulted and zoom_scale is from the last zoom the camera did report. */
+export interface PtzStatusReply {
+  status: PtzStatus | null; held_by: string | null; zoom_scale?: ZoomScale | null; zoom_stale?: boolean;
+  angles?: PtzAngles | null; home_known?: boolean;
+}
+
+// ─── One status per camera, shared ───────────────────────────────────────────
+//
+// THE "WIDE" vs "1×" FLASH (2026-10-29). Every PTZ pad used to keep its own zoom scale, starting at null on every
+// mount; until its first GET /ptz/status came back (slow: a SOAP round trip) a calibrated camera's chips fell back
+// to the uncalibrated percent set — Wide / 25% / 50% / 75% / Tele — and then jumped to 1× / 2× / 4× / Max. Each
+// sub-tab and the live view mounted its own pad, so the flash came back on every switch, and a GetStatus fault
+// (mag null) blanked the readout again mid-session. And each of them polled the camera on its own: the PTZ tab's
+// position readout and its pad were two GetStatus calls every three seconds for the same answer.
+//
+// So the answer lives HERE, per camera, at module level (like calCache below): every component asking about a
+// camera reads the same entry, a remount starts from what is already known, one poll per camera serves all of
+// them (reference-counted, paused while the browser tab is hidden), and a failed status never throws away a
+// magnification already known. `loaded` is false only until the very first answer for that camera on this page
+// load — the pad draws neutral placeholders until then rather than chips that may be the wrong kind.
+export const PTZ_STATE_POLL_MS = 3000;
+
+export interface PtzState {
+  reply: PtzStatusReply | null;
+  scale: ZoomScale | null;
+  zoomPos: number | null;
+  loaded: boolean;
+}
+
+interface PtzStateEntry {
+  snap: PtzState;
+  subs: Set<() => void>;
+  refs: number;
+  timer: ReturnType<typeof setInterval> | null;
+  inflight: Promise<void> | null;
+  at: number;
+}
+
+const EMPTY_STATE: PtzState = { reply: null, scale: null, zoomPos: null, loaded: false };
+const ptzStates = new Map<string, PtzStateEntry>();
+
+function stateEntry(cameraId: string): PtzStateEntry {
+  let e = ptzStates.get(cameraId);
+  if (!e) {
+    e = { snap: EMPTY_STATE, subs: new Set(), refs: 0, timer: null, inflight: null, at: 0 };
+    ptzStates.set(cameraId, e);
+  }
+  return e;
+}
+
+/** The next state from a status answer. A fault (status null) keeps the last magnification and zoom position:
+ *  the lens didn't move because the camera failed to answer. */
+export function nextPtzState(prev: PtzState, r: PtzStatusReply): PtzState {
+  const fault = r.status == null;
+  const fresh = r.zoom_scale ?? null;
+  const scale = fresh && (fresh.mag != null || !fault) ? fresh
+    : fault && prev.scale ? prev.scale
+    : fresh;
+  const zoomPos = r.status?.zoom ?? (fault ? prev.zoomPos : null);
+  return { reply: r, scale, zoomPos, loaded: true };
+}
+
+/** Ask the camera now (shared: a request already in flight for it is reused). */
+export function refreshPtzState(cameraId: string): Promise<void> {
+  const e = stateEntry(cameraId);
+  if (e.inflight) return e.inflight;
+  e.inflight = ptzApi.status(cameraId)
+    .then(r => {
+      e.snap = nextPtzState(e.snap, r);
+      e.at = Date.now();
+      e.subs.forEach(f => f());
+    })
+    .catch(() => { /* advisory — the pad works without it; the last answer stands */ })
+    .finally(() => { e.inflight = null; });
+  return e.inflight;
+}
+
+/** What is known about this camera right now, without asking (tests, and the first render of a remount). */
+export function peekPtzState(cameraId: string): PtzState {
+  return ptzStates.get(cameraId)?.snap ?? EMPTY_STATE;
+}
+
+/** Tests only: forget every camera and stop every poll. */
+export function resetPtzStates(): void {
+  ptzStates.forEach(e => { if (e.timer) clearInterval(e.timer); });
+  ptzStates.clear();
+}
+
+/** The camera's PTZ status, shared by every component that shows it (see above). `enabled` false = don't poll
+ *  (a camera with no zoom at all, or a pad that is not on screen); what is cached is still returned. */
+export function usePtzState(cameraId: string, enabled = true): PtzState & { refresh: () => void } {
+  const subscribe = useCallback((notify: () => void) => {
+    const e = stateEntry(cameraId);
+    e.subs.add(notify);
+    if (enabled) {
+      e.refs += 1;
+      if (Date.now() - e.at > PTZ_STATE_POLL_MS) void refreshPtzState(cameraId);
+      if (!e.timer) {
+        e.timer = setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          void refreshPtzState(cameraId);
+        }, PTZ_STATE_POLL_MS);
+      }
+    }
+    return () => {
+      e.subs.delete(notify);
+      if (enabled) {
+        e.refs -= 1;
+        if (e.refs <= 0 && e.timer) { clearInterval(e.timer); e.timer = null; e.refs = 0; }
+      }
+    };
+  }, [cameraId, enabled]);
+  const snap = useSyncExternalStore(subscribe, () => peekPtzState(cameraId), () => peekPtzState(cameraId));
+  const refresh = useCallback(() => { void refreshPtzState(cameraId); }, [cameraId]);
+  return { ...snap, refresh };
+}
+
 // One calibration fetch per camera per page load, shared by every table on it; CalibrationPanel forgets it after
 // a (re)calibration or a clear.
 const calCache = new Map<string, Promise<PtzCalibration | null>>();
@@ -429,9 +546,7 @@ export const ptzApi = {
     apiFetch(`/cameras/${id}/ptz/stop`, { method: 'POST' }),
   step: (id: string, v: Axis & { speed?: number }) =>
     apiFetch(`/cameras/${id}/ptz/step`, { method: 'POST', body: JSON.stringify(v) }),
-  status: (id: string) =>
-    apiFetch<{ status: PtzStatus | null; held_by: string | null; zoom_scale?: ZoomScale | null;
-               angles?: PtzAngles | null; home_known?: boolean }>(`/cameras/${id}/ptz/status`),
+  status: (id: string) => apiFetch<PtzStatusReply>(`/cameras/${id}/ptz/status`),
   /** Turn by degrees (needs measured angles): `right`/`up` (negative = left/down) from "current" or "home". */
   aim: (id: string, body: { right: number; up: number; origin: 'current' | 'home'; up_from_level?: boolean; speed?: number }) =>
     apiFetch<{ pan: number; tilt: number; clamped: boolean }>(`/cameras/${id}/ptz/aim`, { method: 'POST', body: JSON.stringify(body) }),

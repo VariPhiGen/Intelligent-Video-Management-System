@@ -14,9 +14,10 @@ const ENGINE = {
   warnings: ['The faster OpenVINO runtime cannot run on this machine, so detection uses PyTorch: probe crashed with SIGILL'],
 };
 
-function serve(engine: unknown) {
+function serve(engine: unknown, version?: { version: string | null }) {
   vi.mocked(apiFetch).mockImplementation(async (path: string) => {
     if (path === '/analytics/engine') return engine as never;
+    if (path === '/version' && version) return version as never;
     throw new Error('not under test');
   });
 }
@@ -56,4 +57,15 @@ it('has no card where analytics is not deployed', async () => {
   render(<HealthTab />);
   await screen.findByText('vms-core');
   expect(screen.queryByText('AI detection')).toBeNull();
+});
+
+it.each([
+  [{ version: 'v2026.11.26-3-gabc1234' }, 'v2026.11.26-3-gabc1234'],
+  [{ version: null }, 'unknown'],       // image built without a version
+  [undefined, '—'],                     // the request failed
+])('shows the release the appliance runs: %j', async (version, shown) => {
+  serve({ configured: false, reachable: false, warnings: [] }, version);
+  render(<HealthTab />);
+  await screen.findByText('vms-core');
+  expect(screen.getByText(/^Version/)).toHaveTextContent(`Version · ${shown}`);
 });

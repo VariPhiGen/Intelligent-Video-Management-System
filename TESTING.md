@@ -31,18 +31,20 @@ So phase zero was not writing tests. It was making the existing ones matter.
 Generated — do not edit between the markers.
 
 <!-- LEDGER:BEGIN -->
-| Service | Src lines | Test lines | Ratio | Tests |
-| --- | ---: | ---: | ---: | ---: |
-| frames | 1,893 | 1,327 | 0.701 | 120 |
-| camera-mgmt | 35,880 | 23,563 | 0.657 | 2024 |
-| analytics | 9,595 | 5,402 | 0.563 | 509 |
-| smartsearch | 8,364 | 4,684 | 0.560 | 391 |
-| nvr | 4,949 | 1,771 | 0.358 | 170 |
-| motion | 1,498 | 488 | 0.326 | 32 |
-| frontend-react | 31,893 | 6,177 | 0.194 | 659 |
-| **total** | **94,072** | **43,412** | **0.461** | **3905** |
+| Service | Src lines | Test lines | Ratio | Test files | Tests |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| mqtt-modbus | 313 | 292 | 0.933 | 1 | 24 |
+| frames | 1,893 | 1,327 | 0.701 | 9 | 120 |
+| camera-mgmt | 39,590 | 26,717 | 0.675 | 145 | 2233 |
+| smartsearch | 8,430 | 4,796 | 0.569 | 19 | 396 |
+| analytics | 9,607 | 5,402 | 0.562 | 26 | 509 |
+| device-gateway | 499 | 203 | 0.407 | 1 | 18 |
+| nvr | 5,001 | 1,803 | 0.361 | 16 | 171 |
+| motion | 1,498 | 488 | 0.326 | 4 | 32 |
+| frontend-react | 33,886 | 7,905 | 0.233 | 92 | 789 |
+| **total** | **100,717** | **48,933** | **0.486** | **313** | **4292** |
 
-Plus 19 repo-level structural tests and 93 E2E assertions across 10 journey specs (J1, J10, J2, J3, J4, J5, J6, J7, J8, J9). **Grand total 4017.**
+Plus 118 repo-level structural tests and 98 E2E assertions across 11 journey specs (J1, J10, J11, J2, J3, J4, J5, J6, J7, J8, J9). **Grand total 4508.**
 <!-- LEDGER:END -->
 
 Two things about these numbers, so nobody reconciles them against an older
@@ -54,6 +56,12 @@ report and concludes something has regressed:
 - **Tests are counted as written, not as collected.** A `@pytest.mark.parametrize`
   case counts once. The number measures intent; pytest's own output measures
   executions, and it will always be the larger of the two.
+- **Test files are shown so a thin suite is visible, not as a score.**
+  mqtt-modbus and device-gateway each have a single test file and motion a
+  handful, against dozens for the large services. For mqtt-modbus that file is
+  the whole job: its ratio is among the highest in the table. Read files, ratio
+  and test count together; a small service with one thorough file is covered,
+  and a service whose ratio *and* file count are both low is the one to look at.
 
 The ratio is a **shape indicator, not a target**. See the standing decision
 against a repo-wide gate below. A service can legitimately move down this table
@@ -78,7 +86,9 @@ Done in dependency order, because each unblocked the next.
 **P0 is the piece that keeps paying.** `.github/workflows/tests.yml` runs eight
 matrix legs on every pull request, plus a Tuesday `full-deps` job that lets ML
 dependency-range drift go red on its own schedule instead of blocking an
-unrelated change.
+unrelated change. A pull request that changes only Markdown or `docs/` skips
+the service suites, `postgres` and `frontend` (the `changes` job); `topology`,
+`ledger` and `lint` still run, and a push to `production` always runs everything.
 
 ### E2E journeys
 
@@ -93,10 +103,11 @@ unrelated change.
 | J7 | Playback with timecode validation | green |
 | J8 | Smart Search scope isolation | green |
 | J9 | Camera deletion with relay cleanup | green |
+| J11 | Quality review: label approved (and sent to a webhook receiver with its frame), AI event folded, kept and rejected | green 2026-11-13 in the full suite (100 tests, 39 min), slice 2 assertions included. Its AI event test seeds the activity catalog, as the stack runs no analytics |
 
 All nine green together on 2026-09-11: 88 tests, ~36 minutes, one worker, no
-retries. They run nightly from `.github/workflows/e2e.yml`, not on pull
-requests.
+retries. They run nightly from `.github/workflows/e2e.yml`; a pull request
+runs only the journeys its diff reaches (`scripts/verify.sh e2e-plan`).
 
 **J7 reads the timecode rather than looking at it.** The synthetic camera burns
 the wall-clock epoch into every frame, and `e2e/fixtures/rtsp-cam/timecode.py`
@@ -217,14 +228,40 @@ and accepted*, which is a different thing from forgotten.
 
 ## Standing decisions
 
-**Full E2E runs nightly, not per pull request.** `.github/workflows/e2e.yml`
-runs J1-J9 on a schedule and on demand. It takes ~36 minutes, needs exclusive
-use of host port 8988, and must be a single process against one clean appliance
-— none of which belongs on a change-by-change gate. Its concurrency group
-(`e2e-appliance`) is global rather than per-branch, because two runs on
-different branches would still collide on the compose project name and the
-relay's path table. **It has not yet been executed on GitHub Actions** — the
-workflow documents the model-download limitation that must be resolved first.
+**Full E2E runs nightly; a pull request runs only what it reaches.**
+`.github/workflows/e2e.yml` runs every journey on a schedule and on demand. It
+takes ~36 minutes and must be a single process against one clean appliance —
+neither belongs on a change-by-change gate. So a PR into `production` runs the
+journeys `scripts/verify.sh e2e-plan` selects from its diff (all of them for a
+harness, compose, deploy or migration change; none for a test-only change), on
+the self-hosted CI runner, for branches of this repository only. A job with
+nothing to run shows as skipped, not passed. "Isolated" there means the test
+stack — its own `vms-e2e` compose project — not a dedicated machine; the
+runner may be a shared box. The stack has no fixed container names and
+publishes only three overridable ports, so it can run beside a live VMS (see
+`e2e/README.md`, *Isolation*). It runs on the self-hosted runners, whose model
+cache stays warm; a hosted runner would first hit the model-download limitation
+the workflow documents.
+
+**Each pull request's E2E has its own concurrency group; a dropped run fails.**
+The group used to be one for the whole repository (`e2e-appliance`), and since
+GitHub keeps only one pending run per group, a waiting PR's run was replaced
+without trace (#241, twice). Two runs are kept apart by the runners instead:
+each takes one job at a time, and each CI machine has exactly one runner — keep
+it that way, because two runners on one machine would collide on the `vms-e2e`
+project and its ports. The `finished` job fails when the plan asked for
+journeys and they did not pass, so a cancelled run is a red check, not a
+missing one.
+
+**A manual E2E run starts with a question.** Before an agent runs E2E
+itself, it asks where: GitHub Actions (recommended; `scripts/e2e-remote.sh`,
+which needs the work pushed) or this computer's stack (`scripts/verify.sh
+e2e`). Automatic PR and nightly runs never ask. See `AGENTS.md`.
+
+**The PostgreSQL suites run on every pull request that changes more than docs.** The `postgres` job in
+`tests.yml` runs `scripts/verify.sh db` with `STRICT=1`: every `*_db.py` file on
+its own empty database, and a suite that ran nothing fails the job. Before it
+existed none of them ran anywhere, and six had gone red unnoticed.
 
 **The ledger is checked in CI, and it is not a coverage gate.**
 `scripts/coverage_ledger.py --check` runs in `tests.yml` and fails only when

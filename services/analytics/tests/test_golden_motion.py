@@ -117,8 +117,8 @@ def test_health_keys_are_unchanged(replay):
 
 
 def test_the_gate_module_is_a_generated_copy():
-    """index/motion.py is no longer hand-written: it is a copy of
-    services/motion/detector/motion_core.py, produced by scripts/sync_motion.py.
+    """analytics/motion.py is no longer hand-written: it is a copy of
+    services/motion/detector/motion_core.py, produced by scripts/sync_shared.py.
 
     The banner is the invariant. If someone replaces this file with their own
     implementation the banner goes with it, and the duplication this removed —

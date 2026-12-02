@@ -15,51 +15,30 @@ Concurrency safety:
 from __future__ import annotations
 
 import asyncio
-import csv
-import io
-import json
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
-from pydantic import BaseModel
-from sqlalchemy import delete, func, select, text
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
-from ..crypto import decrypt, encrypt
 from ..db import get_db
 from ..models import (
-    ActivityTypesBody,
-    AnalyticsActivityType,
-    AnalyticsConfigBody,
-    BulkRowResult,
-    BulkUploadResponse,
     Camera,
     CameraCreate,
     CameraHealthResponse,
     CameraResponse,
     CameraStage,
-    CameraStatusEvent,
     CameraUpdate,
-    CameraUptimeResponse,
-    EncoderUpdateBody,
     HealthStatus,
-    ImagingUpdateBody,
     MasksBody,
-    OnvifCredentialsBody,
-    OsdUpdateBody,
     RecordingScheduleBody,
     SubTrackBody,
     LAWFUL_BASES,
-    STQC_STATUSES,
-    SystemHealthResponse,
-    UptimeInterval,
     generate_slug,
-    onvif_host,
     sub_recording_name,
     validate_lawful_basis,
     validate_stqc_status,
@@ -70,18 +49,18 @@ from ..urlutil import host_of
 from ..services import audit as audit_svc
 from ..services.audit import actor_of
 from ..services import health as health_svc
-from ..services import motion_client, nvr_client, onvif_device, onvif_media, onvif_ptz, relay
-from ..services import retention_units, substream, tracks
-from ..services import smartsearch_sync
+from backend.services.analytics import motion_client
+from backend.services import nvr_client, relay
+from ..services import recording_guard, retention_units, substream, tracks
+from backend.services.search import smartsearch_sync
 from ..services import schedule as schedule_svc
 from ..services import snapshot as snapshot_svc
 from ..services import timelapse as timelapse_svc
-from ..services.deepstream import deepstream_config
-from ..services.deepstream_client import sync_camera, sync_removal
-from ..services import analytics_client
-from ..services import frames_client
-from ..services import activity_catalog
+from backend.services.analytics.deepstream_client import sync_camera, sync_removal
+from backend.services.analytics import analytics_client
+from backend.services.analytics import frames_client
 from ..services.policy import require_capability
+from ..services import camera_store, uptime_store
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/cameras", tags=["cameras"])
@@ -106,13 +85,7 @@ def _build_response(camera: Camera) -> CameraResponse:
 async def _get_camera_or_404(camera_id: uuid.UUID, db: AsyncSession) -> Camera:
     # Registered rows only: pre-registration (discovery staging) rows share the
     # table but are not cameras yet — they are managed via /api/discovery.
-    result = await db.execute(
-        select(Camera).where(
-            Camera.id == camera_id,
-            Camera.stage == CameraStage.REGISTERED.value,
-        )
-    )
-    camera = result.scalar_one_or_none()
+    camera = await camera_store.get_registered(db, camera_id)
     if camera is None:
         raise HTTPException(status_code=404, detail="Camera not found")
     return camera
@@ -227,15 +200,12 @@ async def _ensure_unique_slug(slug: str, db: AsyncSession) -> None:
     same slug simultaneously.  The lock is held for the duration of the
     surrounding transaction.
     """
-    lock_key = hash(slug) & 0x7FFFFFFF  # positive 32-bit int
-    row = await db.execute(text(f"SELECT pg_try_advisory_xact_lock({lock_key})"))
-    if not row.scalar():
+    if not await camera_store.try_slug_lock(db, slug):
         raise HTTPException(
             status_code=409,
             detail=f"Concurrent slug reservation conflict for '{slug}'; retry",
         )
-    exists = await db.execute(select(Camera.id).where(Camera.slug == slug))
-    if exists.scalar_one_or_none() is not None:
+    if await camera_store.slug_taken(db, slug):
         raise HTTPException(status_code=409, detail=f"Slug '{slug}' already in use")
 
 
@@ -334,17 +304,7 @@ async def list_cameras(
     limit: int = Query(default=100, ge=1, le=1000),
     db: AsyncSession = Depends(get_db),
 ) -> list[CameraResponse]:
-    stmt = (
-        select(Camera)
-        .where(Camera.stage == CameraStage.REGISTERED.value)
-        .order_by(Camera.created_at.desc())
-        .offset(skip)
-        .limit(limit)
-    )
-    if enabled is not None:
-        stmt = stmt.where(Camera.enabled.is_(enabled))
-    result = await db.execute(stmt)
-    cameras = result.scalars().all()
+    cameras = await camera_store.page(db, enabled=enabled, skip=skip, limit=limit)
     responses = [_build_response(c) for c in cameras]
 
     # Enrich with true uptime: MediaMTX's readyTime = when the stream last
@@ -382,48 +342,13 @@ async def uptime_summary(
     to_dt = datetime.now(tz=timezone.utc)
     from_dt = to_dt - timedelta(hours=hours)
 
-    cam_ids = [
-        r[0] for r in (
-            await db.execute(
-                select(Camera.id).where(Camera.stage == CameraStage.REGISTERED.value)
-            )
-        ).all()
-    ]
+    cam_ids = await uptime_store.registered_ids(db)
     if not cam_ids:
         return {"hours": hours, "cameras": {}}
 
     # Seed status per camera: the last transition at/before the window start.
-    seeds = dict(
-        (
-            await db.execute(
-                select(CameraStatusEvent.camera_id, CameraStatusEvent.status)
-                .where(
-                    CameraStatusEvent.camera_id.in_(cam_ids),
-                    CameraStatusEvent.changed_at <= from_dt,
-                )
-                .order_by(
-                    CameraStatusEvent.camera_id,
-                    CameraStatusEvent.changed_at.desc(),
-                )
-                .distinct(CameraStatusEvent.camera_id)
-            )
-        ).all()
-    )
-    events = (
-        await db.execute(
-            select(
-                CameraStatusEvent.camera_id,
-                CameraStatusEvent.status,
-                CameraStatusEvent.changed_at,
-            )
-            .where(
-                CameraStatusEvent.camera_id.in_(cam_ids),
-                CameraStatusEvent.changed_at > from_dt,
-                CameraStatusEvent.changed_at <= to_dt,
-            )
-            .order_by(CameraStatusEvent.camera_id, CameraStatusEvent.changed_at.asc())
-        )
-    ).all()
+    seeds = await uptime_store.fleet_seeds(db, cam_ids, from_dt)
+    events = await uptime_store.fleet_events(db, cam_ids, from_dt, to_dt)
 
     per_cam: dict[uuid.UUID, list] = {cid: [] for cid in cam_ids}
     for cid, status, at in events:
@@ -501,15 +426,13 @@ async def export_cameras_xlsx(
 ) -> Response:
     from ..services import camera_export
 
-    stmt = select(Camera).where(Camera.stage == CameraStage.REGISTERED.value)
     wanted: list[uuid.UUID] = []
     if ids:
         try:
             wanted = [uuid.UUID(x.strip()) for x in ids.split(",") if x.strip()]
         except ValueError:
             raise HTTPException(422, detail="ids must be comma-separated camera IDs")
-        stmt = stmt.where(Camera.id.in_(wanted))
-    cams = (await db.execute(stmt.order_by(Camera.name.asc().nulls_last()))).scalars().all()
+    cams = await camera_store.for_export(db, wanted if ids else None)
 
     # Both riders are best-effort: an inventory must export with MediaMTX down (status → Unknown)
     # or the status-event history empty (uptime blank) — that is often exactly when it's wanted.
@@ -608,10 +531,19 @@ async def update_camera(
     principal = await get_principal(request)
     try:
         async with db.begin():
+            # Locked first: an AI activities save racing this one must wait
+            # (services/recording_guard.py).
+            await camera_store.lock_row(db, camera_id)
             camera = await _get_camera_or_404(camera_id, db)
             rtsp_changed = body.rtsp_url is not None and body.rtsp_url != camera.rtsp_url
             enabled_changed = body.enabled is not None and body.enabled != camera.enabled
             recording_changed = body.recording is not None and body.recording != camera.recording
+            if recording_changed and not body.recording:
+                refusal = recording_guard.recording_off_refusal(
+                    recording_guard.activity_count(camera.analytics_config)
+                    + await camera_store.preset_activity_count(db, camera.id))
+                if refusal:
+                    raise HTTPException(status_code=409, detail=refusal)
             motion_changed = (
                 (body.motion_detection is not None
                  and body.motion_detection != camera.motion_detection)
@@ -947,6 +879,10 @@ async def delete_camera(
     # operator might want to keep — it is a derived copy of a camera that no
     # longer exists.
     await timelapse_svc.purge_camera(slug)
+    # Quality review's kept AI-event frames, for the same reason: the reviews
+    # went by cascade, their objects in the store did not.
+    from backend.services.quality import quality_review
+    await quality_review.purge_camera(slug)
     if settings.motion_sync_enabled:
         await motion_client.remove_camera(slug)
 
@@ -1060,231 +996,6 @@ async def camera_health(
 
 _UP_STATUSES = {HealthStatus.CONNECTED.value}
 _DOWN_STATUSES = {HealthStatus.DISCONNECTED.value, HealthStatus.ERROR.value}
-
-def _status_bucket(status: str) -> str:
-    """Collapse the five HealthStatus values into the report's three states:
-    Up (connected), Down (disconnected + error — both are observed failures),
-    No data (unknown + disabled — time we weren't monitoring)."""
-    if status in _UP_STATUSES:
-        return "Up"
-    if status in _DOWN_STATUSES:
-        return "Down"
-    return "No data"
-
-
-def _fmt_local_dt(dt: datetime) -> str:
-    """Server-local wall-clock time (respects TZ env) — what the report reader expects."""
-    return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _fmt_dur(seconds: float) -> str:
-    s = int(round(seconds))
-    h, rem = divmod(s, 3600)
-    m, sec = divmod(rem, 60)
-    if h:
-        return f"{h}h {m}m {sec}s"
-    if m:
-        return f"{m}m {sec}s"
-    return f"{sec}s"
-
-
-def _uptime_xlsx(camera: Camera, rpt: CameraUptimeResponse) -> Response:
-    """Excel workbook for one camera's uptime window: Summary + Intervals sheets.
-
-    Same shape as the NVR's /report/uptime export so the two reports read
-    alike, but sourced from relay-connectivity events rather than segments on
-    disk. Deliberately simpler than the on-screen timeline: intervals are
-    collapsed to Up / Down / No data (consecutive same-state spans merged) —
-    the audience is facilities/vendors, not operators debugging the relay.
-    """
-    try:
-        from openpyxl import Workbook
-        from openpyxl.styles import Font, PatternFill
-        from openpyxl.utils import get_column_letter
-    except ImportError:
-        raise HTTPException(500, detail="openpyxl is not installed on the server")
-
-    bold = Font(bold=True)
-    fills = {
-        "Up": PatternFill("solid", start_color="C6EFCE"),       # light green
-        "Down": PatternFill("solid", start_color="FFC7CE"),     # light red
-        "No data": PatternFill("solid", start_color="E7E6E6"),  # gray
-    }
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Summary"
-    ws.append(["Camera", "Slug", "Window Start", "Window End", "Uptime %",
-               "Outages", "Up Time", "Down Time", "No Data",
-               "Up Seconds", "Down Seconds"])
-    for c in ws[1]:
-        c.font = bold
-    ws.append([
-        camera.name or "", camera.slug or "",
-        _fmt_local_dt(rpt.from_), _fmt_local_dt(rpt.to),
-        rpt.uptime_pct if rpt.uptime_pct is not None else "—",
-        rpt.outages,
-        _fmt_dur(rpt.up_seconds), _fmt_dur(rpt.down_seconds),
-        _fmt_dur(rpt.unknown_seconds),
-        rpt.up_seconds, rpt.down_seconds,
-    ])
-
-    # Merge consecutive intervals that land in the same bucket (a
-    # disconnected→error flap is ONE Down row in the report). Intervals are
-    # contiguous by construction, so bucket equality is the only test needed.
-    merged: list[list] = []  # [bucket, start, end]
-    for iv in rpt.intervals:
-        bucket = _status_bucket(iv.status)
-        if merged and merged[-1][0] == bucket:
-            merged[-1][2] = iv.end
-        else:
-            merged.append([bucket, iv.start, iv.end])
-
-    ws2 = wb.create_sheet("Intervals")
-    ws2.append(["Status", "Start", "End", "Duration", "Duration (s)"])
-    for c in ws2[1]:
-        c.font = bold
-    for bucket, start, end in merged:
-        dur = (end - start).total_seconds()
-        ws2.append([
-            bucket,
-            _fmt_local_dt(start), _fmt_local_dt(end),
-            _fmt_dur(dur), round(dur, 1),
-        ])
-        ws2.cell(row=ws2.max_row, column=1).fill = fills[bucket]
-
-    for sheet in (ws, ws2):
-        for col_idx in range(1, sheet.max_column + 1):
-            width = max(
-                (len(str(c.value)) for c in sheet[get_column_letter(col_idx)]
-                 if c.value is not None), default=8)
-            sheet.column_dimensions[get_column_letter(col_idx)].width = min(width + 2, 40)
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    name = camera.slug or str(camera.id)[:8]
-    stamp_from = rpt.from_.astimezone().strftime("%Y%m%d_%H%M%S")
-    stamp_to = rpt.to.astimezone().strftime("%Y%m%d_%H%M%S")
-    filename = f"uptime_{name}_{stamp_from}_to_{stamp_to}.xlsx"
-    return Response(
-        content=buf.getvalue(),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
-@router.get("/{camera_id}/uptime", response_model=CameraUptimeResponse)
-async def camera_uptime(
-    camera_id: uuid.UUID,
-    hours: int = Query(default=24, ge=1, le=2208, description="Window length (≤ 92 days)"),
-    to: Optional[datetime] = Query(default=None, description="Window end; default now (UTC)"),
-    from_: Optional[datetime] = Query(
-        default=None, alias="from",
-        description="Explicit window start; overrides hours (max 92-day window)",
-    ),
-    format: Literal["json", "xlsx"] = Query(default="json", description="json response or xlsx download"),
-    db: AsyncSession = Depends(get_db),
-    request: Request = None,
-):
-    """Status timeline reconstructed from camera_status_events.
-
-    The window is 'from'→'to' when 'from' is given (custom export ranges),
-    otherwise the trailing 'hours' before 'to'. It is seeded with the last
-    transition at/before its start (or 'unknown' when history doesn't reach
-    back that far), then each event in range opens a new interval. Uptime %
-    counts monitored time only — unknown/disabled spans are excluded from the
-    denominator.
-
-    format=xlsx returns the same data as an Excel download (Summary +
-    Intervals), simplified to three states: Up / Down / No data.
-    """
-    camera = await _get_camera_or_404(camera_id, db)
-
-    to_dt = to or datetime.now(tz=timezone.utc)
-    if to_dt.tzinfo is None:
-        to_dt = to_dt.replace(tzinfo=timezone.utc)
-    if from_ is not None:
-        from_dt = from_ if from_.tzinfo else from_.replace(tzinfo=timezone.utc)
-        if from_dt >= to_dt:
-            raise HTTPException(status_code=400, detail="'from' must be earlier than 'to'")
-        if to_dt - from_dt > timedelta(days=92):
-            raise HTTPException(status_code=400, detail="Window cannot exceed 92 days")
-    else:
-        from_dt = to_dt - timedelta(hours=hours)
-
-    seed = (
-        await db.execute(
-            select(CameraStatusEvent.status)
-            .where(
-                CameraStatusEvent.camera_id == camera.id,
-                CameraStatusEvent.changed_at <= from_dt,
-            )
-            .order_by(CameraStatusEvent.changed_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-
-    events = (
-        await db.execute(
-            select(CameraStatusEvent.status, CameraStatusEvent.changed_at)
-            .where(
-                CameraStatusEvent.camera_id == camera.id,
-                CameraStatusEvent.changed_at > from_dt,
-                CameraStatusEvent.changed_at <= to_dt,
-            )
-            .order_by(CameraStatusEvent.changed_at.asc())
-        )
-    ).all()
-
-    intervals: list[UptimeInterval] = []
-    cur_status = seed or HealthStatus.UNKNOWN.value
-    cur_start = from_dt
-    for status, changed_at in events:
-        if status == cur_status:
-            continue
-        intervals.append(UptimeInterval(status=cur_status, start=cur_start, end=changed_at))
-        cur_status, cur_start = status, changed_at
-    intervals.append(UptimeInterval(status=cur_status, start=cur_start, end=to_dt))
-
-    up = down = unknown = 0.0
-    outages = 0
-    in_outage = False
-    for iv in intervals:
-        dur = (iv.end - iv.start).total_seconds()
-        if iv.status in _UP_STATUSES:
-            up += dur
-            in_outage = False
-        elif iv.status in _DOWN_STATUSES:
-            down += dur
-            if not in_outage:
-                outages += 1
-            in_outage = True
-        else:
-            unknown += dur
-            in_outage = False
-
-    monitored = up + down
-    rpt = CameraUptimeResponse(
-        camera_id=camera.id,
-        slug=camera.slug,
-        from_=from_dt,
-        to=to_dt,
-        uptime_pct=round(up / monitored * 100, 2) if monitored > 0 else None,
-        outages=outages,
-        up_seconds=round(up, 1),
-        down_seconds=round(down, 1),
-        unknown_seconds=round(unknown, 1),
-        intervals=intervals,
-    )
-    if format == "xlsx":
-        # Excel export is policy-gated (Roles & permissions → report export);
-        # the JSON timeline stays open to any authenticated principal.
-        if request is not None:
-            from ..security import get_principal
-            from ..services import policy as policy_svc
-            await policy_svc.require(await get_principal(request), "export_reports")
-        return _uptime_xlsx(camera, rpt)
-    return rpt
 
 
 # ─── GET /cameras/{id}/snapshot ──────────────────────────────────────────────
@@ -1563,228 +1274,6 @@ async def update_privacy_masks(
     return _build_response(camera)
 
 
-# ── CMM analytics config (authored here; pulled by the DeepStream pipeline) ──
-
-def _analytics_contract(camera: Camera) -> dict:
-    """The canonical JSON the external pipeline consumes. Camera identity is
-    joined in fresh (not stored) so it always tracks the registry; zones and
-    activities come straight from the stored analytics_config."""
-    cfg = camera.analytics_config or {}
-    return {
-        "sensor_id": camera.slug,
-        "name": camera.name,
-        "uri": settings.local_rtsp_url(camera.slug),  # relay URL — pull once from the relay
-        "enabled": camera.enabled,
-        "regions": cfg.get("regions", {}),
-        "activities": cfg.get("activities", []),
-    }
-
-
-@router.put("/{camera_id}/analytics", response_model=CameraResponse, dependencies=_can_manage)
-async def update_analytics_config(
-    camera_id: uuid.UUID,
-    body: AnalyticsConfigBody,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-) -> CameraResponse:
-    """Replace the camera's CMM analytics config (zones + activity mapping).
-
-    Validated and stored here; EXECUTED by the CPU Activity Engine in the
-    analytics service, which receives this stored config verbatim (pushed
-    below and re-asserted by analytics_client's reconcile loop). DeepStream is
-    no longer the execution path: it is pushed to only when
-    DEEPSTREAM_SYNC_ENABLED is set, and the GET endpoints below remain for it. No NVR/motion-service involvement.
-    """
-    camera = await _get_camera_or_404(camera_id, db)
-    # Every activity's type must be a key in the admin-managed catalog (validated
-    # here, not in the pydantic model, because the catalog lives in the DB).
-    catalog = {t.key: t for t in (await db.execute(select(AnalyticsActivityType))).scalars().all()}
-    unknown = sorted({a.type for a in body.activities if a.type not in catalog})
-    if unknown:
-        raise HTTPException(422, f"Unknown activity type(s): {', '.join(unknown)}")
-    # The registry's rules: only a runnable activity can be added, each takes
-    # the zones its definition allows, and every setting must be a value its
-    # code accepts.
-    problems = activity_catalog.validate_activities(
-        catalog, camera.analytics_config or {}, body.activities, body.regions)
-    if problems:
-        raise HTTPException(422, "; ".join(problems))
-    camera.analytics_config = body.model_dump()
-    await db.commit()
-    await db.refresh(camera)
-    log.info("analytics.updated", slug=camera.slug,
-             regions=len(body.regions), activities=len(body.activities))
-    # Hand the saved config to the CPU Activity Engine now, so the change is
-    # live while the operator is still on the page rather than at the next
-    # reconcile pass. Best-effort: the save above already succeeded either way.
-    await analytics_client.push_camera(
-        camera.slug, camera.enabled, camera.search_indexing,
-        camera.search_domains, camera.analytics_config)
-    # DeepStream push — a no-op unless DEEPSTREAM_SYNC_ENABLED is set. Kept so
-    # that integration can be switched back on without code.
-    await sync_camera(camera, f"analytics.updated:{camera.slug}")
-    await audit_svc.record(
-        request, await get_principal(request), "camera.config_changed",
-        target=camera.slug,
-        detail={"section": "analytics", "regions": len(body.regions), "activities": len(body.activities)},
-    )
-    return _build_response(camera)
-
-
-@router.get("/analytics/types")
-async def list_activity_types(db: AsyncSession = Depends(get_db)) -> list[dict]:
-    """The activity-type catalog: the CPU registry's definitions (status, zone
-    rule, settings) with the administrator's label, colour and order."""
-    result = await db.execute(
-        select(AnalyticsActivityType).order_by(AnalyticsActivityType.sort_order)
-    )
-    return [_type_out(t) for t in result.scalars()]
-
-
-def _type_out(t: AnalyticsActivityType) -> dict:
-    return {"key": t.key, "label": t.label, "color": t.color,
-            "search_aliases": getattr(t, "search_aliases", None) or [],
-            "suggested_aliases": getattr(t, "suggested_aliases", None) or [],
-            "params_schema": t.params_schema or [], "status": t.status,
-            "zone_rule": t.zone_rule, "description": t.description,
-            "definition_version": t.definition_version}
-
-
-@router.put("/analytics/types", dependencies=_admin_only)
-async def replace_activity_types(
-    body: ActivityTypesBody,
-    db: AsyncSession = Depends(get_db),
-) -> list[dict]:
-    """Relabel, recolour and reorder the catalog (admin).
-
-    Which activity types exist, and their settings, come from the CPU activity
-    registry (services/activity_catalog.py) — so this cannot add a type, cannot
-    delete one, and ignores any `params_schema` it is sent. A key that is not
-    already in the catalog is refused rather than created. Types the payload
-    omits keep their label and colour and follow the listed ones in their
-    current order.
-    """
-    rows = {t.key: t for t in (await db.execute(select(AnalyticsActivityType))).scalars().all()}
-    unknown = [t.key for t in body.types if t.key not in rows]
-    if unknown:
-        raise HTTPException(
-            422, f"Activity types come from the analytics engine; not in the catalog: {', '.join(unknown)}")
-    listed = {t.key for t in body.types}
-    for i, t in enumerate(body.types):
-        rows[t.key].label = t.label
-        rows[t.key].color = t.color
-        rows[t.key].sort_order = i
-        if t.search_aliases is not None:
-            rows[t.key].search_aliases = t.search_aliases
-        if t.suggested_aliases is not None:
-            rows[t.key].suggested_aliases = t.suggested_aliases
-    rest = sorted((r for k, r in rows.items() if k not in listed), key=lambda r: r.sort_order)
-    for j, r in enumerate(rest, start=len(body.types)):
-        r.sort_order = j
-    await db.commit()
-    log.info("analytics.types.relabelled", count=len(body.types))
-    return [_type_out(r) for r in sorted(rows.values(), key=lambda r: r.sort_order)]
-
-
-@router.get("/{camera_id}/analytics/config")
-async def get_analytics_config(
-    camera_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-) -> dict:
-    """The emitted pipeline contract for one camera (pull endpoint)."""
-    camera = await _get_camera_or_404(camera_id, db)
-    return _analytics_contract(camera)
-
-
-@router.get("/analytics/config")
-async def list_analytics_configs(db: AsyncSession = Depends(get_db)) -> list[dict]:
-    """Bulk pull: the contract for every enabled camera that has a non-empty
-    analytics_config. The pipeline reads this on startup / periodic refresh."""
-    result = await db.execute(
-        select(Camera).where(
-            Camera.stage == CameraStage.REGISTERED.value,
-            Camera.enabled.is_(True),
-        )
-    )
-    out: list[dict] = []
-    for camera in result.scalars():
-        cfg = camera.analytics_config or {}
-        if cfg.get("regions") or cfg.get("activities"):
-            out.append(_analytics_contract(camera))
-    return out
-
-
-# ── DeepStream adapter (translation only; /analytics/config stays the VMS's
-# own authored contract and source of truth) ──
-
-def _require_pixel_dims(coords: str, width: Optional[int], height: Optional[int]) -> None:
-    if coords == "pixels" and (width is None or height is None):
-        raise HTTPException(
-            400,
-            "coords=pixels needs width and height — the VMS does not store the pipeline's frame size",
-        )
-    # The inverse mistake is just as dangerous and silent: coords=normalized
-    # (the default) with a width/height supplied anyway. Those dims are simply
-    # ignored today, so a caller who sends them expecting pixel output instead
-    # gets normalized floats with a 200 — and a pipeline that reads those as
-    # pixels collapses every zone to the top-left corner. Reject it instead.
-    if coords != "pixels" and (width is not None or height is not None):
-        raise HTTPException(
-            400,
-            "width/height only apply with coords=pixels — normalized output was requested",
-        )
-
-
-@router.get("/{camera_id}/analytics/deepstream")
-async def get_deepstream_analytics_config(
-    camera_id: uuid.UUID,
-    coords: Literal["normalized", "pixels"] = "normalized",
-    width: Optional[int] = Query(default=None, gt=0, le=10000),
-    height: Optional[int] = Query(default=None, gt=0, le=10000),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
-    """The DeepStream pipeline envelope for one camera (pull endpoint),
-    translated from the VMS's own analytics config."""
-    # Validate query params before touching the DB, so a bad `coords=pixels`
-    # request on an unknown camera id 400s rather than 404s.
-    _require_pixel_dims(coords, width, height)
-    camera = await _get_camera_or_404(camera_id, db)
-    return deepstream_config(
-        camera,
-        width=width if coords == "pixels" else None,
-        height=height if coords == "pixels" else None,
-    )
-
-
-@router.get("/analytics/deepstream")
-async def list_deepstream_analytics_configs(
-    coords: Literal["normalized", "pixels"] = "normalized",
-    width: Optional[int] = Query(default=None, gt=0, le=10000),
-    height: Optional[int] = Query(default=None, gt=0, le=10000),
-    db: AsyncSession = Depends(get_db),
-) -> list[dict]:
-    """Bulk pull: the DeepStream envelope for every camera the pipeline should
-    hold — the same predicate the push uses (deepstream_client.should_project)."""
-    _require_pixel_dims(coords, width, height)
-    result = await db.execute(
-        select(Camera).where(
-            Camera.stage == CameraStage.REGISTERED.value,
-            Camera.enabled.is_(True),
-        )
-    )
-    out: list[dict] = []
-    from ..services.deepstream_client import should_project
-
-    for camera in result.scalars():
-        if should_project(camera):
-            out.append(deepstream_config(
-                camera,
-                width=width if coords == "pixels" else None,
-                height=height if coords == "pixels" else None,
-            ))
-    return out
-
-
 # ── Recording schedule (Milestone-style calendar; enforced by the NVR sync) ──
 
 @router.put("/{camera_id}/schedule", response_model=CameraResponse, dependencies=_can_manage)
@@ -1826,7 +1315,7 @@ async def update_recording_schedule(
     return _build_response(camera)
 
 
-# ── ONVIF stream settings (bitrate / fps / resolution / GOP) ─────────────────
+# ── ONVIF address helpers (the ONVIF settings endpoints are in camera_onvif.py) ─
 # Works for cameras onboarded through discovery (or manual add with creds):
 # their IP, ONVIF port, and Fernet-encrypted credentials live on the camera row.
 
@@ -1857,498 +1346,3 @@ def _device_address_after_url_change(camera: Camera, rtsp_url: str) -> Optional[
     if _onvif_verified(camera):
         return camera.ip
     return host_of(rtsp_url)
-
-
-def _onvif_target_or_409(camera: Camera) -> tuple[str, int, str, str]:
-    if not _onvif_verified(camera):
-        raise HTTPException(
-            status_code=409,
-            detail="No ONVIF connection details for this camera — enter its "
-                   "credentials, and the camera's own IP, in the Maintenance tab "
-                   "(ONVIF credentials)",
-        )
-    user = decrypt(camera.enc_username)
-    password = decrypt(camera.enc_password)
-    if not user or password is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Stored camera credentials cannot be decrypted "
-                   "(DISCOVERY_SECRET_KEY changed?) — re-enter them in the "
-                   "Maintenance tab (ONVIF credentials)",
-        )
-    return onvif_host(camera.ip, camera.onvif_use_https), camera.onvif_port, user, password
-
-
-@router.put("/{camera_id}/onvif-credentials", dependencies=_can_manage)
-async def set_onvif_credentials(
-    camera_id: uuid.UUID,
-    body: OnvifCredentialsBody,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """(Re-)enter a registered camera's ONVIF credentials in place.
-
-    This is the recovery path when stored credentials are missing or no longer
-    decrypt (e.g. DISCOVERY_SECRET_KEY rotated), and the bootstrap for cameras
-    added manually/by bulk import that never had ONVIF details. It also repairs
-    the device ADDRESS (`ip`), which is the other half of the same failure: a
-    camera registered by a re-published URL carries the re-publisher's host, so
-    there is nothing to authenticate against until the address is corrected.
-    Both are verified against the device (GetDeviceInformation) BEFORE being
-    stored, so a typo can't clobber working state.
-    """
-    camera = await _get_camera_or_404(camera_id, db)
-    # `body.ip` is how a wrong or missing address is repaired: a camera
-    # registered by a relay's re-published URL carries the RELAY's host here, and
-    # no credential will ever verify against it. Whatever address we end up
-    # dialling is the one stored — but only after the device answers on it.
-    ip = body.ip or camera.ip
-    if not ip:
-        raise HTTPException(
-            status_code=409,
-            detail="Camera has no device address on record — enter the camera's "
-                   "own IP here (its ONVIF address), or fix its RTSP URL",
-        )
-    port = body.onvif_port or camera.onvif_port
-    if not port:
-        raise HTTPException(
-            status_code=422,
-            detail="No ONVIF port known for this camera — specify one (80 is the most common)",
-        )
-    use_https = body.onvif_use_https if body.onvif_use_https is not None else bool(camera.onvif_use_https)
-    # The address being VERIFIED is the repaired one (`ip`), wrapped for ONVIF-over-HTTPS when asked —
-    # not camera.ip, or an IP repair would be verified against the old, wrong address.
-    host = onvif_host(ip, use_https)
-
-    try:
-        info = await onvif_device.verify_device(host, port, body.username, body.password)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-
-    camera.enc_username = encrypt(body.username)
-    camera.enc_password = encrypt(body.password)
-    camera.ip = ip
-    camera.onvif_port = port
-    camera.onvif_use_https = use_https
-    camera.vendor = info.get("vendor") or camera.vendor
-    camera.model = info.get("model") or camera.model
-    camera.firmware = info.get("firmware") or camera.firmware
-
-    # We are already authenticated against the device on a round trip the
-    # operator is waiting out — the cheapest honest moment to learn whether this
-    # camera pans. Best-effort: a camera that answers GetDeviceInformation but
-    # not GetCapabilities is still a working camera, and failing the credential
-    # save over a PTZ probe would be absurd. NULL just means "ask again later",
-    # which routers/ptz.py does on first use.
-    try:
-        caps = await onvif_ptz.probe(host, port, body.username, body.password)
-        caps["probed_at"] = datetime.now(timezone.utc).isoformat()
-        camera.ptz_capabilities = caps
-    except onvif_media.OnvifError as exc:
-        log.info("onvif_credentials.ptz_probe_skipped", slug=camera.slug, error=str(exc))
-
-    await db.commit()
-
-    log.info("onvif_credentials.updated", slug=camera.slug, ip=ip, port=port, use_https=use_https,
-             vendor=info.get("vendor"), model=info.get("model"),
-             ptz=(camera.ptz_capabilities or {}).get("supported"))
-    return {
-        "status": "verified", **info, "ip": ip, "onvif_port": port, "onvif_use_https": use_https,
-        "ptz_capable": (camera.ptz_capabilities or {}).get("supported") is True,
-    }
-
-
-@router.get("/{camera_id}/encoder")
-async def get_encoder_settings(
-    camera_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Current video encoder configuration per media profile (Main/Sub stream),
-    plus the camera-reported option ranges to build the edit form from."""
-    camera = await _get_camera_or_404(camera_id, db)
-    ip, port, user, password = _onvif_target_or_409(camera)
-    try:
-        profiles = await onvif_media.get_encoder_settings(ip, port, user, password)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-    return {"camera_id": str(camera.id), "slug": camera.slug, "profiles": profiles}
-
-
-@router.put("/{camera_id}/encoder/{config_token}", dependencies=_can_manage)
-async def update_encoder_settings(
-    camera_id: uuid.UUID,
-    config_token: str,
-    body: EncoderUpdateBody,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Apply stream-setting changes to one encoder configuration on the camera.
-
-    Most cameras restart the affected RTSP stream when settings change, so the
-    relay path is force-reconnected afterwards and a fast health check follows.
-    """
-    camera = await _get_camera_or_404(camera_id, db)
-    ip, port, user, password = _onvif_target_or_409(camera)
-    changes = body.model_dump(exclude_none=True)
-    if not changes:
-        raise HTTPException(status_code=422, detail="No changes provided")
-
-    try:
-        await onvif_media.set_encoder_settings(ip, port, user, password, config_token, changes)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-    log.info("encoder.update.ok", slug=camera.slug, token=config_token, changes=changes)
-
-    # The camera usually drops the stream to apply encoder changes — cycle the
-    # relay path now instead of waiting out a health-monitor backoff window.
-    if camera.enabled:
-        try:
-            await relay.force_reconnect(camera.slug, camera.rtsp_url)
-        except Exception as exc:  # noqa: BLE001 — monitor heals it on next poll
-            log.warning("encoder.update.reconnect_failed", slug=camera.slug, error=str(exc))
-        asyncio.create_task(health_svc.check_camera_soon(camera.id))
-
-    # Best-effort read-back so the UI can show what the camera actually kept
-    # (vendors clamp out-of-range values silently instead of erroring).
-    profile = None
-    try:
-        for p in await onvif_media.get_encoder_settings(ip, port, user, password):
-            if p.get("config_token") == config_token:
-                profile = p
-                break
-    except onvif_media.OnvifError:
-        pass
-    await audit_svc.record(
-        request, await get_principal(request), "camera.config_changed",
-        target=camera.slug, detail={"section": "encoder", "token": config_token, "changes": changes},
-    )
-    return {"status": "applied", "profile": profile}
-
-
-# ── ONVIF imaging (brightness / day-night / WDR / exposure / WB) ─────────────
-
-@router.get("/{camera_id}/imaging")
-async def get_imaging_settings(
-    camera_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Current imaging settings + camera-reported option ranges, one block per
-    video source (almost always exactly one)."""
-    camera = await _get_camera_or_404(camera_id, db)
-    ip, port, user, password = _onvif_target_or_409(camera)
-    try:
-        sources = await onvif_device.get_imaging(ip, port, user, password)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-    return {"camera_id": str(camera.id), "sources": sources}
-
-
-@router.put("/{camera_id}/imaging/{source_token}", dependencies=_can_manage)
-async def update_imaging_settings(
-    camera_id: uuid.UUID,
-    source_token: str,
-    body: ImagingUpdateBody,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Apply imaging changes. Unlike encoder changes the stream keeps running —
-    no relay reconnect needed; the picture just updates."""
-    camera = await _get_camera_or_404(camera_id, db)
-    ip, port, user, password = _onvif_target_or_409(camera)
-    changes = body.model_dump(exclude_none=True)
-    if not changes:
-        raise HTTPException(status_code=422, detail="No changes provided")
-    try:
-        await onvif_device.set_imaging(ip, port, user, password, source_token, changes)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-    log.info("imaging.update.ok", slug=camera.slug, source=source_token, changes=changes)
-
-    source = None
-    try:  # read-back: cameras clamp silently
-        for s in await onvif_device.get_imaging(ip, port, user, password):
-            if s.get("source_token") == source_token:
-                source = s
-                break
-    except onvif_media.OnvifError:
-        pass
-    await audit_svc.record(
-        request, await get_principal(request), "camera.config_changed",
-        target=camera.slug, detail={"section": "imaging", "source": source_token, "changes": changes},
-    )
-    return {"status": "applied", "source": source}
-
-
-# ── ONVIF OSD (burned-in text / timestamp overlays) ──────────────────────────
-
-@router.get("/{camera_id}/osd")
-async def get_osd_settings(
-    camera_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    camera = await _get_camera_or_404(camera_id, db)
-    ip, port, user, password = _onvif_target_or_409(camera)
-    try:
-        osds = await onvif_device.get_osds(ip, port, user, password)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-    return {"camera_id": str(camera.id), "osds": osds}
-
-
-@router.put("/{camera_id}/osd/{osd_token}", dependencies=_can_manage)
-async def update_osd_settings(
-    camera_id: uuid.UUID,
-    osd_token: str,
-    body: OsdUpdateBody,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    camera = await _get_camera_or_404(camera_id, db)
-    ip, port, user, password = _onvif_target_or_409(camera)
-    changes = body.model_dump(exclude_none=True)
-    if not changes:
-        raise HTTPException(status_code=422, detail="No changes provided")
-    try:
-        await onvif_device.set_osd(ip, port, user, password, osd_token, changes)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-    log.info("osd.update.ok", slug=camera.slug, token=osd_token, changes=changes)
-
-    osd = None
-    try:
-        for o in await onvif_device.get_osds(ip, port, user, password):
-            if o.get("token") == osd_token:
-                osd = o
-                break
-    except onvif_media.OnvifError:
-        pass
-    await audit_svc.record(
-        request, await get_principal(request), "camera.config_changed",
-        target=camera.slug, detail={"section": "osd", "token": osd_token, "changes": changes},
-    )
-    return {"status": "applied", "osd": osd}
-
-
-# ── ONVIF maintenance: reboot + clock sync ────────────────────────────────────
-
-@router.post("/{camera_id}/onvif-reboot", dependencies=_can_manage)
-async def reboot_camera(
-    camera_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Remote power-cycle via ONVIF SystemReboot. The stream drops for the
-    camera's boot time (typically 30–90 s); the health monitor's backoff
-    reconnect brings the relay back automatically."""
-    camera = await _get_camera_or_404(camera_id, db)
-    ip, port, user, password = _onvif_target_or_409(camera)
-    try:
-        result = await onvif_device.reboot(ip, port, user, password)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-    log.warning("camera.reboot.requested", slug=camera.slug, ip=ip)
-    return result
-
-
-@router.post("/{camera_id}/sync-time", dependencies=_can_manage)
-async def sync_camera_time(
-    camera_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Set the camera's UTC clock to this server's time (timezone/DST on the
-    camera are preserved). Fixes OSD timestamp drift and the WS-Security
-    clock-skew auth failures that plague ONVIF."""
-    camera = await _get_camera_or_404(camera_id, db)
-    ip, port, user, password = _onvif_target_or_409(camera)
-    try:
-        result = await onvif_device.sync_time(ip, port, user, password)
-    except onvif_media.OnvifError as exc:
-        raise HTTPException(status_code=409 if exc.auth else 502, detail=str(exc))
-    log.info("camera.time_synced", slug=camera.slug,
-             skew_before=result.get("skew_before_seconds"))
-    return result
-
-
-# ── Bulk upload shared logic ──────────────────────────────────────────────────
-
-async def _process_bulk(
-    raw_rows: list[dict[str, Any]],
-    dry_run: bool,
-    db: AsyncSession,
-    default_lawful_basis: Optional[str] = None,
-    default_purpose: Optional[str] = None,
-    default_notice_posted: bool = False,
-) -> BulkUploadResponse:
-    """
-    Shared implementation for both bulk upload endpoints.
-
-    Flow:
-      1. Validate every row via Pydantic AND the DPDP lawful-basis rule — a
-         bulk-registered camera is a registered camera, so it carries the same
-         "lawful basis + purpose required" invariant as POST /cameras. A row may
-         supply its own values; otherwise the batch-level defaults
-         (default_lawful_basis / default_purpose) apply. A row with neither is a
-         per-row error, not a silently non-compliant registration.
-      2. If dry_run=True, return the validation report without touching the DB
-      3. If any row has a validation error, return all errors without any insertion
-      4. Otherwise insert all rows atomically and register them in MediaMTX
-    """
-
-    if not raw_rows:
-        raise HTTPException(status_code=422, detail="No rows provided")
-
-    if len(raw_rows) > 5000:
-        raise HTTPException(status_code=422, detail="Maximum 5000 cameras per bulk upload")
-
-    # ── Step 1: Validate all rows ─────────────────────────────────────────────
-    results: list[BulkRowResult] = []
-    validated: list[CameraCreate] = []
-    seen_slugs: set[str] = set()
-    has_errors = False
-
-    for i, row in enumerate(raw_rows, start=1):
-        try:
-            item = CameraCreate(**row)
-            slug = item.slug or generate_slug(item.name)
-            # Check for within-batch slug duplicate
-            if slug in seen_slugs:
-                slug = generate_slug(item.name)  # re-roll once
-            seen_slugs.add(slug)
-            item.slug = slug
-            # DPDP: a bulk-registered camera must carry a valid lawful basis +
-            # purpose, exactly like POST /cameras. The row's own values win;
-            # otherwise the batch-level defaults for this import apply. Neither
-            # present → a clear per-row error (validate_lawful_basis raises 422),
-            # never a silently non-compliant registered camera.
-            item.lawful_basis, item.purpose = validate_lawful_basis(
-                item.lawful_basis or default_lawful_basis,
-                item.purpose or default_purpose,
-            )
-            item.notice_posted = item.notice_posted or default_notice_posted
-            validated.append(item)
-            results.append(BulkRowResult(row=i, name=item.name, success=True, slug=slug))
-        except HTTPException as exc:
-            has_errors = True
-            name = row.get("name") if isinstance(row, dict) else None
-            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-            results.append(BulkRowResult(row=i, name=name, success=False, error=detail))
-        except Exception as exc:
-            has_errors = True
-            name = row.get("name") if isinstance(row, dict) else None
-            results.append(BulkRowResult(row=i, name=name, success=False, error=str(exc)))
-
-    total = len(raw_rows)
-    error_count = sum(1 for r in results if not r.success)
-    success_count = total - error_count
-
-    if dry_run or has_errors:
-        return BulkUploadResponse(
-            total=total,
-            success_count=success_count if not has_errors else 0,
-            error_count=error_count,
-            dry_run=dry_run or has_errors,
-            results=results,
-        )
-
-    # ── Step 2: Atomic insert ─────────────────────────────────────────────────
-    inserted_cameras: list[Camera] = []
-    try:
-        async with db.begin():
-            for item in validated:
-                cam = Camera(
-                    name=item.name,
-                    slug=item.slug,
-                    rtsp_url=item.rtsp_url,
-                    sensor_id=item.sensor_id,
-                    enabled=item.enabled,
-                    recording=item.recording,
-                    stage=CameraStage.REGISTERED.value,
-                    ip=item.ip or host_of(item.rtsp_url),
-                    camera_metadata=item.metadata,
-                    # Persist the (now-validated) compliance fields — previously
-                    # dropped entirely, which is how bulk-imported cameras ended
-                    # up registered with no lawful basis or purpose.
-                    lawful_basis=item.lawful_basis,
-                    purpose=item.purpose,
-                    notice_posted=item.notice_posted,
-                )
-                db.add(cam)
-                inserted_cameras.append(cam)
-            await db.flush()
-            for cam in inserted_cameras:
-                await db.refresh(cam)
-    except IntegrityError as exc:
-        log.error("bulk_upload.integrity_error", error=str(exc))
-        raise HTTPException(
-            status_code=409,
-            detail="One or more slugs conflicted with existing records; retry — slugs are auto-generated with random suffixes so this is transient",
-        )
-
-    # ── Step 3: Register in MediaMTX ─────────────────────────────────────────
-    enabled_cams = [c for c in inserted_cameras if c.enabled]
-    if enabled_cams:
-        await relay.register_cameras_bulk([
-            {"slug": c.slug, "rtsp_url": c.rtsp_url, "sub_track": c.sub_track}
-            for c in enabled_cams
-        ])
-        # Start recording each (best-effort; reconcile loop heals misses).
-        if settings.nvr_sync_enabled:
-            for c in enabled_cams:
-                if c.recording:
-                    await nvr_client.add_camera(c.slug, masks=c.privacy_masks)
-
-    log.info("bulk_upload.ok", inserted=len(inserted_cameras))
-    for i, cam in enumerate(inserted_cameras):
-        results[i].slug = cam.slug
-
-    return BulkUploadResponse(
-        total=total,
-        success_count=success_count,
-        error_count=0,
-        dry_run=False,
-        results=results,
-    )
-
-
-# ─── POST /cameras/bulk  (JSON body) ──────────────────────────────────────────
-
-class BulkJsonBody(BaseModel):
-    cameras: list[dict[str, Any]]
-
-
-@router.post("/bulk", response_model=BulkUploadResponse, status_code=200, dependencies=_can_manage)
-async def bulk_upload_json(
-    body: BulkJsonBody,
-    dry_run: bool = Query(default=False, description="Validate without inserting"),
-    lawful_basis: Optional[str] = Query(default=None, description="DPDP lawful basis applied to rows that omit their own"),
-    purpose: Optional[str] = Query(default=None, description="DPDP purpose applied to rows that omit their own"),
-    notice_posted: bool = Query(default=False, description="Mark notice/signage posted for the batch"),
-    db: AsyncSession = Depends(get_db),
-) -> BulkUploadResponse:
-    """Bulk-register cameras from a JSON array body."""
-    return await _process_bulk(body.cameras, dry_run, db, lawful_basis, purpose, notice_posted)
-
-
-# ─── POST /cameras/bulk/csv  (CSV file upload OR parsed rows as JSON) ─────────
-# The browser frontend parses CSV client-side and sends the rows as a JSON body;
-# direct API callers may also POST a raw CSV file using multipart form-data.
-
-@router.post("/bulk/csv", response_model=BulkUploadResponse, status_code=200, dependencies=_can_manage)
-async def bulk_upload_csv(
-    body: Optional[BulkJsonBody] = None,
-    file: Optional[UploadFile] = File(default=None, description="CSV file: name,rtsp_url,slug"),
-    dry_run: bool = Query(default=False, description="Validate without inserting"),
-    lawful_basis: Optional[str] = Query(default=None, description="DPDP lawful basis applied to rows that omit their own"),
-    purpose: Optional[str] = Query(default=None, description="DPDP purpose applied to rows that omit their own"),
-    notice_posted: bool = Query(default=False, description="Mark notice/signage posted for the batch"),
-    db: AsyncSession = Depends(get_db),
-) -> BulkUploadResponse:
-    """Bulk-register cameras from a CSV file upload or pre-parsed JSON rows."""
-    if file is not None:
-        content = await file.read()
-        text_data = content.decode("utf-8-sig")
-        reader = csv.DictReader(io.StringIO(text_data))
-        raw_rows = [{k.strip(): v.strip() for k, v in row.items()} for row in reader]
-    elif body is not None:
-        raw_rows = body.cameras
-    else:
-        raise HTTPException(status_code=422, detail="Provide a CSV file or JSON body")
-    return await _process_bulk(raw_rows, dry_run, db, lawful_basis, purpose, notice_posted)

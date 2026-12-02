@@ -19,7 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.services import ptz_presets, ptz_view_changes as vc, ptz_views  # noqa: E402
+from backend.services.ptz import ptz_presets, ptz_view_changes as vc, ptz_views  # noqa: E402
 
 
 FIX = ROOT / "tests" / "fixtures" / "ptz"

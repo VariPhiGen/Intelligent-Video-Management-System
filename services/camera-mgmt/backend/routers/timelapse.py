@@ -49,11 +49,10 @@ from typing import Any, Optional
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
-from ..models import Camera, CameraStage, TimelapseFrame, TimelapseRender
+from ..models import Camera
 from ..security import get_principal
 from ..services import audit as audit_svc
 from ..services import object_store
@@ -98,8 +97,7 @@ class RenderBody(BaseModel):
 
 
 async def _camera(db: AsyncSession, camera_id: uuid.UUID) -> Camera:
-    cam = (await db.execute(select(Camera).where(
-        Camera.id == camera_id, Camera.stage == CameraStage.REGISTERED.value))).scalar_one_or_none()
+    cam = await tl.registered_camera(db, camera_id)
     if cam is None:
         raise HTTPException(status_code=404, detail="Camera not found")
     return cam
@@ -130,8 +128,7 @@ async def _refuse_if_disk_full(db: AsyncSession) -> None:
 async def list_cameras(db: AsyncSession = Depends(get_db)) -> dict:
     """Every registered camera with its switch, and stats for the ones that have stills."""
     await tl.load_site(db)
-    cams = (await db.execute(select(Camera).where(Camera.stage == CameraStage.REGISTERED.value)
-                             .order_by(Camera.name.asc()))).scalars().all()
+    cams = await tl.registered_cameras_by_name(db)
     out = []
     for c in cams:
         enabled = bool(c.timelapse_enabled)
@@ -241,8 +238,7 @@ async def bulk_switch(body: BulkBody, request: Request, db: AsyncSession = Depen
             results[raw] = {"camera_id": raw, "ok": False, "error": "Not a camera id"}
     cams = {}
     if parsed:
-        rows = (await db.execute(select(Camera).where(
-            Camera.id.in_(list(parsed.values())), Camera.stage == CameraStage.REGISTERED.value))).scalars().all()
+        rows = await tl.registered_cameras_in(db, list(parsed.values()))
         cams = {c.id: c for c in rows}
 
     changed: list[tuple[Camera, bool, tl.BulkPlan]] = []
@@ -310,8 +306,7 @@ async def defaults(db: AsyncSession = Depends(get_db)) -> dict:
     disk it watches. The bulk dialog starts from `config`."""
     await tl.load_site(db, force=True)
     cfg = tl.site_defaults()
-    enabled = len((await db.execute(select(Camera.id).where(
-        Camera.timelapse_enabled.is_(True), Camera.stage == CameraStage.REGISTERED.value))).scalars().all())
+    enabled = len(await tl.enabled_registered_ids(db))
     return {"config": cfg.model_dump(), "builtin": tl.builtin_defaults(), "estimate": tl.estimate(cfg),
             "bulk_max": tl.BULK_MAX, "per_camera_only": sorted(tl.BULK_PER_CAMERA_ONLY),
             "site_only_excludes": sorted(tl.PER_CAMERA_ONLY), "guard": tl.guard_settings(),
@@ -354,7 +349,7 @@ async def put_defaults(body: SettingsBody, request: Request, db: AsyncSession = 
     row.updated_by = actor_of(await get_principal(request))[1]
     await db.commit()
     tl._site_from_row(row)
-    for cid in (await db.execute(select(Camera.id).where(Camera.timelapse_enabled.is_(True)))).scalars().all():
+    for cid in await tl.enabled_ids(db):
         tl.forget(cid)          # a new default interval / schedule starts its cadence fresh
     await audit_svc.record(request, await get_principal(request), "timelapse.defaults_updated",
                            target="timelapse", detail=detail)
@@ -367,8 +362,7 @@ async def changed_cameras(db: AsyncSession = Depends(get_db)) -> dict:
     await tl.load_site(db)
     base = tl.site_defaults()
     b = base.model_dump()
-    cams = (await db.execute(select(Camera).where(Camera.stage == CameraStage.REGISTERED.value)
-                             .order_by(Camera.name.asc()))).scalars().all()
+    cams = await tl.registered_cameras_by_name(db)
     out = []
     for c in cams:
         diff = tl.overrides_of(tl.effective_config(c.timelapse_config, base), base)
@@ -413,8 +407,7 @@ async def guard_resume(request: Request, db: AsyncSession = Depends(get_db)) -> 
             ids.append(uuid.UUID(raw))
         except ValueError:
             continue
-    cams = (await db.execute(select(Camera).where(Camera.id.in_(ids), Camera.stage == CameraStage.REGISTERED.value)
-                             )).scalars().all() if ids else []
+    cams = await tl.registered_cameras_in(db, ids) if ids else []
     for c in cams:
         c.timelapse_enabled = True
     row = await tl.site_row(db)
@@ -477,7 +470,8 @@ async def list_presets(camera_id: uuid.UUID, db: AsyncSession = Depends(get_db))
     expects moves nothing, and a site lead configuring time-lapse shouldn't need
     the right to steer the camera."""
     cam = await _camera(db, camera_id)
-    from ..services import onvif_ptz, ptz_control
+    from backend.services.onvif import onvif_ptz
+    from backend.services.ptz import ptz_control
     target = await ptz_control._resolve_target(cam.slug)      # noqa: SLF001
     if target is None:
         raise HTTPException(status_code=409, detail="Camera has no ONVIF address or credentials")
@@ -493,8 +487,7 @@ async def list_presets(camera_id: uuid.UUID, db: AsyncSession = Depends(get_db))
 async def delete_day(camera_id: uuid.UUID, request: Request, day: date = Query(...),
                      db: AsyncSession = Depends(get_db)) -> dict:
     cam = await _camera(db, camera_id)
-    rows = (await db.execute(select(TimelapseFrame.id, TimelapseFrame.object_key).where(
-        TimelapseFrame.camera_id == cam.id, TimelapseFrame.local_day == day))).all()
+    rows = await tl.day_frame_keys(db, cam.id, day)
     n = await tl._delete_frames(db, rows)
     await audit_svc.record(request, await get_principal(request), "camera.timelapse_day_deleted",
                            target=cam.slug, detail={"day": day.isoformat(), "frames": n})
@@ -507,7 +500,7 @@ async def frame_image(frame_id: int, request: Request, w: Optional[int] = Query(
     """One still. Immutable once written, so it caches hard; the ETag is its id
     (and the width, when `w` asks for a smaller copy — scaled on the fly, never
     up, so a 640-px copy for a remote replay doesn't ship a full 1080p JPEG)."""
-    row = await db.get(TimelapseFrame, frame_id)
+    row = await tl.frame(db, frame_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Still not found")
     etag = f'"tl-{row.id}{f"-w{w}" if w else ""}"'
@@ -528,8 +521,7 @@ async def frame_image(frame_id: int, request: Request, w: Optional[int] = Query(
 @router.get("/cameras/{camera_id}/renders", dependencies=_view)
 async def list_renders(camera_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict:
     cam = await _camera(db, camera_id)
-    rows = (await db.execute(select(TimelapseRender).where(TimelapseRender.camera_id == cam.id)
-                             .order_by(TimelapseRender.created_at.desc()).limit(100))).scalars().all()
+    rows = await tl.recent_renders(db, cam.id, limit=100)
     return {"renders": [tl.render_out(r) for r in rows]}
 
 
@@ -554,7 +546,7 @@ async def create_render(camera_id: uuid.UUID, body: RenderBody, request: Request
 
 @router.get("/renders/{render_id}", dependencies=_view)
 async def get_render(render_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict:
-    row = await db.get(TimelapseRender, render_id)
+    row = await tl.render(db, render_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Render not found")
     return tl.render_out(row)
@@ -563,7 +555,7 @@ async def get_render(render_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -
 @router.get("/renders/{render_id}/video", dependencies=_view)
 async def render_video(render_id: uuid.UUID, request: Request, download: bool = False,
                        db: AsyncSession = Depends(get_db)) -> Response:
-    row = await db.get(TimelapseRender, render_id)
+    row = await tl.render(db, render_id)
     if row is None or row.status != "done":
         raise HTTPException(status_code=404, detail="Video not ready")
     try:
@@ -574,7 +566,7 @@ async def render_video(render_id: uuid.UUID, request: Request, download: bool = 
         raise HTTPException(status_code=404, detail="Video no longer available")
     headers = {"ETag": f'"tlr-{row.id}"', "Cache-Control": "private, max-age=3600"}
     if download:
-        cam = await db.get(Camera, row.camera_id)
+        cam = await tl.camera_row(db, row.camera_id)
         name = f"timelapse-{cam.slug if cam else 'camera'}-{tl._local(row.range_start):%Y%m%d}-{tl._local(row.range_end):%Y%m%d}.mp4"
         headers["Content-Disposition"] = f'attachment; filename="{name}"'
         await audit_svc.record(request, await get_principal(request), "camera.timelapse_downloaded",
@@ -585,7 +577,7 @@ async def render_video(render_id: uuid.UUID, request: Request, download: bool = 
 
 @router.delete("/renders/{render_id}", dependencies=_manage)
 async def delete_render(render_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db)) -> dict:
-    row = await db.get(TimelapseRender, render_id)
+    row = await tl.render(db, render_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Render not found")
     if row.status == "running":
@@ -596,7 +588,7 @@ async def delete_render(render_id: uuid.UUID, request: Request, db: AsyncSession
         except object_store.ObjectStoreError as exc:
             raise HTTPException(status_code=503, detail="The video store is unreachable") from exc
     cam_id = row.camera_id
-    await db.execute(delete(TimelapseRender).where(TimelapseRender.id == render_id))
+    await tl.delete_render(db, render_id)
     await db.commit()
     await audit_svc.record(request, await get_principal(request), "camera.timelapse_render_deleted",
                            target=str(cam_id), detail={"render_id": str(render_id)})

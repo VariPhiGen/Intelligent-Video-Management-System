@@ -27,7 +27,7 @@ services:
     networks: [vms_internal]
     ports:
       - "${RTSP_PORT:-8654}:8654"   # RTSP fan-out (VLC/consumers on the host/LAN)
-      - "8988:8988"                 # HLS live view (browser)
+      - "${HLS_PUBLIC_PORT:-8988}:8988"   # HLS live view (browser); the api reports this port to the SPA
       # The MediaMTX control API (9987) stays unpublished — the api reaches it
       # by service name; nothing on the host needs it.
     environment:
@@ -196,7 +196,7 @@ services:
   #
   # AND it needs Docker DNS, which a host-netns container in the Desktop VM
   # does not have: camera-mgmt hands it relay URLs built from NVR_RECORD_HOST
-  # (services/smartsearch_sync.py), which on the bridge is the name `mediamtx`.
+  # (services/search/smartsearch_sync.py), which on the bridge is the name `mediamtx`.
   # Left on host networking it can neither be reached by the api nor resolve
   # the stream it was told to index.
   #

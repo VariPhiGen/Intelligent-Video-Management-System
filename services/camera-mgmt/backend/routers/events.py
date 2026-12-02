@@ -11,7 +11,7 @@ Reads need the `ai_analytics` capability. Events are records about people at
 places and times, so this gate is enforced here, by the API, and not only by the
 SPA hiding the tab.
 
-The logic lives in services/ai_events.py; this module is HTTP only.
+The logic lives in services/events/ai_events.py; this module is HTTP only.
 """
 from __future__ import annotations
 
@@ -20,14 +20,16 @@ from typing import Optional
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
-from ..models import Camera, CameraStage
 from ..security import get_principal
-from ..services import ai_events, entry_exit, retention_units, rules_engine
+from backend.services.events import ai_events, entry_exit
+from backend.services import retention_units
+from backend.services.rules import rules_engine
 from ..services.policy import require_capability
+from backend.services.events import event_summary
+from ..services import camera_store
 
 log = structlog.get_logger(__name__)
 
@@ -56,12 +58,9 @@ async def ingest_events(
         )
 
     slugs = {e.sensor_id for e in body.events}
-    cameras = (await db.execute(
-        select(Camera).where(Camera.slug.in_(slugs),
-                             Camera.stage == CameraStage.REGISTERED.value)
-    )).scalars().all()
+    cameras = await camera_store.registered_by_slugs(db, slugs)
 
-    from ..services import ptz_views
+    from backend.services.ptz import ptz_views
     rows, rejected = ai_events.prepare(
         body.events, {c.slug: c for c in cameras},
         now=datetime.now(timezone.utc),
@@ -71,8 +70,11 @@ async def ingest_events(
     from ..services.event_delivery.envelope import CameraRef
     refs = {c.id: CameraRef(c.id, c.slug, c.name or c.slug) for c in cameras}
     catalog = await ai_events.load_catalog(db) if rows else {}
+    from backend.services.quality import quality_review
+    review = await quality_review.get_config(db) if rows else None
     result = await ai_events.record(db, rows, cameras=refs,
-        labels={k:v['label'] for k,v in catalog.items()}) if rows else \
+        labels={k:v['label'] for k,v in catalog.items()},
+        review=review if review is not None and review.review_ai_events else None) if rows else \
         ai_events.RecordResult({"inserted": 0, "closed": 0, "duplicates": 0}, [])
     if rejected:
         log.info("ai_events.ingest.rejected", count=len(rejected),
@@ -125,10 +127,7 @@ async def entry_exit_analytics(
     if minutes not in entry_exit.RANGES:
         raise HTTPException(422, "'minutes' must be one of "
                                  + ", ".join(str(m) for m in entry_exit.RANGES))
-    cam = (await db.execute(
-        select(Camera).where(Camera.slug == camera,
-                             Camera.stage == CameraStage.REGISTERED.value)
-    )).scalars().first()
+    cam = await camera_store.registered_by_slug(db, camera)
     if cam is None:
         raise HTTPException(404, f"Camera '{camera}' not found")
     wires = entry_exit.tripwires(cam)
@@ -150,6 +149,28 @@ def _aware(value: Optional[datetime], name: str) -> Optional[datetime]:
     if value is not None and value.tzinfo is None:
         raise HTTPException(400, f"'{name}' needs a timezone (e.g. 2026-09-13T14:00:00Z)")
     return value
+
+
+@router.get("/summary", dependencies=_can_view)
+async def events_summary(
+    camera: Optional[str] = Query(default=None, max_length=255),
+    activity: Optional[str] = Query(default=None, max_length=64),
+    frm: Optional[datetime] = Query(default=None, alias="from"),
+    to: Optional[datetime] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Counts and charts across ALL matching retained events, never just one page."""
+    frm, to = _aware(frm, "from"), _aware(to, "to")
+    if frm is not None and to is not None and frm > to:
+        raise HTTPException(400, "'from' is after 'to'")
+    camera_ids = None
+    if camera:
+        cam = await camera_store.registered_by_slug(db, camera)
+        if cam is None:
+            raise HTTPException(404, f"Camera '{camera}' not found")
+        camera_ids = [cam.id]
+    return await event_summary.summarize(db, ai_events.EventFilter(
+        camera_ids=camera_ids, activity=activity or None, frm=frm, to=to))
 
 
 @router.get("", dependencies=_can_view)
@@ -175,10 +196,7 @@ async def list_events(
 
     camera_ids = None
     if camera:
-        cam = (await db.execute(
-            select(Camera).where(Camera.slug == camera,
-                                 Camera.stage == CameraStage.REGISTERED.value)
-        )).scalars().first()
+        cam = await camera_store.registered_by_slug(db, camera)
         if cam is None:
             raise HTTPException(404, f"Camera '{camera}' not found")
         camera_ids = [cam.id]

@@ -7,7 +7,11 @@ from ....config import settings
 
 
 def body_bytes(envelope):
-    return json.dumps(envelope,separators=(',',':'),ensure_ascii=False).encode()
+    # A Quality review decision is rendered per destination (QA-app format,
+    # inline frame) into `_body`; the envelope's own keys still drive the
+    # headers, Kafka key and idempotency id. See services/quality/quality_outputs.py.
+    return json.dumps(envelope['_body'] if '_body' in envelope else envelope,
+                      separators=(',',':'),ensure_ascii=False).encode()
 
 def retry_after(value):
     try: return max(0,float(value))

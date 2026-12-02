@@ -1,5 +1,5 @@
 import { apiFetch } from './api';
-export type DestinationKind = 'webhook' | 'telegram' | 'slack' | 'kafka' | 'email' | 'sftp';
+export type DestinationKind = 'webhook' | 'telegram' | 'slack' | 'kafka' | 'email' | 'sftp' | 'labelstudio';
 export interface Destination {
   id: string; name: string; kind: DestinationKind; config: Record<string, any>;
   enabled: boolean; media: boolean; allow_insecure: boolean; rate_per_min: number;

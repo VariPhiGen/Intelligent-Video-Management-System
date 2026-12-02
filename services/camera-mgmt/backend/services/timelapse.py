@@ -48,13 +48,16 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+
+if TYPE_CHECKING:  # annotations only; runtime imports stay per function (see below)
+    from ..models import Camera, TimelapseFrame, TimelapseRender
 
 from ..config import settings
 from . import object_store
@@ -601,7 +604,8 @@ async def _ptz_check(slug: str, ref: str, tol: float) -> tuple[Optional[bool], s
     """Read the head's position and the preset over ONVIF. Any ONVIF failure is
     "unknown" (None) — the stream still works, so the still is kept and marked
     unverified rather than the time-lapse going dark on a flaky SOAP endpoint."""
-    from . import onvif_ptz, ptz_control
+    from backend.services.onvif import onvif_ptz
+    from backend.services.ptz import ptz_control
     try:
         target = await ptz_control._resolve_target(slug)    # noqa: SLF001 — the loop-safe resolver
         if target is None:
@@ -630,7 +634,7 @@ async def _capture_one(cam_id: uuid.UUID, slug: str, cfg: TimelapseConfig, masks
     try:
         async with sem:
             if cfg.ptz_preset_only:
-                from . import ptz_control
+                from backend.services.ptz import ptz_control
                 if await ptz_control.current_holder(slug):
                     _last_attempt[cam_id] = now.timestamp()
                     await _status(slug, "ptz_steering", "an operator is moving the PTZ")
@@ -1284,3 +1288,72 @@ def render_out(r) -> dict[str, Any]:
             "finished_at": r.finished_at.isoformat() if r.finished_at else None,
             "expires_at": r.expires_at.isoformat() if r.expires_at else None,
             "duration_s": round(r.frames / r.fps, 1) if r.fps else None}
+
+
+# ── Lookups for routers/timelapse.py ────────────────────────────────────────
+# Models are imported per function, as everywhere in this module.
+
+async def registered_camera(db: AsyncSession, camera_id: uuid.UUID) -> Optional[Camera]:
+    from ..models import Camera, CameraStage
+    return (await db.execute(select(Camera).where(
+        Camera.id == camera_id, Camera.stage == CameraStage.REGISTERED.value))).scalar_one_or_none()
+
+
+async def camera_row(db: AsyncSession, camera_id: uuid.UUID) -> Optional[Camera]:
+    """The camera at any stage (a render outlives its camera's registration)."""
+    from ..models import Camera
+    return await db.get(Camera, camera_id)
+
+
+async def registered_cameras_by_name(db: AsyncSession) -> list[Camera]:
+    from ..models import Camera, CameraStage
+    return list((await db.execute(select(Camera).where(Camera.stage == CameraStage.REGISTERED.value)
+                                  .order_by(Camera.name.asc()))).scalars().all())
+
+
+async def registered_cameras_in(db: AsyncSession, ids: list[uuid.UUID]) -> list[Camera]:
+    from ..models import Camera, CameraStage
+    return list((await db.execute(select(Camera).where(
+        Camera.id.in_(ids), Camera.stage == CameraStage.REGISTERED.value))).scalars().all())
+
+
+async def enabled_registered_ids(db: AsyncSession) -> list[uuid.UUID]:
+    """Registered cameras with time-lapse switched on."""
+    from ..models import Camera, CameraStage
+    return list((await db.execute(select(Camera.id).where(
+        Camera.timelapse_enabled.is_(True), Camera.stage == CameraStage.REGISTERED.value))).scalars().all())
+
+
+async def enabled_ids(db: AsyncSession) -> list[uuid.UUID]:
+    """Every camera with time-lapse switched on, whatever its stage."""
+    from ..models import Camera
+    return list((await db.execute(select(Camera.id).where(Camera.timelapse_enabled.is_(True)))).scalars().all())
+
+
+async def day_frame_keys(db: AsyncSession, camera_id: uuid.UUID, day: date):
+    """(id, object_key) of every still on one camera's local day."""
+    from ..models import TimelapseFrame
+    return list((await db.execute(select(TimelapseFrame.id, TimelapseFrame.object_key).where(
+        TimelapseFrame.camera_id == camera_id, TimelapseFrame.local_day == day))).all())
+
+
+async def frame(db: AsyncSession, frame_id) -> Optional[TimelapseFrame]:
+    from ..models import TimelapseFrame
+    return await db.get(TimelapseFrame, frame_id)
+
+
+async def recent_renders(db: AsyncSession, camera_id: uuid.UUID, *, limit: int) -> list[TimelapseRender]:
+    from ..models import TimelapseRender
+    return list((await db.execute(select(TimelapseRender).where(TimelapseRender.camera_id == camera_id)
+                                  .order_by(TimelapseRender.created_at.desc()).limit(limit))).scalars().all())
+
+
+async def render(db: AsyncSession, render_id) -> Optional[TimelapseRender]:
+    from ..models import TimelapseRender
+    return await db.get(TimelapseRender, render_id)
+
+
+async def delete_render(db: AsyncSession, render_id) -> None:
+    from ..models import TimelapseRender
+    await db.execute(delete(TimelapseRender).where(TimelapseRender.id == render_id))
+

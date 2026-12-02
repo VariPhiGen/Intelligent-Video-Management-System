@@ -12,7 +12,7 @@ import functools
 import httpx
 import pytest
 
-from backend.services import deepstream_client as ds
+from backend.services.analytics import deepstream_client as ds
 
 URL = "/api/deepstream/models"
 
