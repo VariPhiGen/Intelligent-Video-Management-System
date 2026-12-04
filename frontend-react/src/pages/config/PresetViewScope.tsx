@@ -38,6 +38,11 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
   const [night, setNight] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  // Bumped by this bar's own actions that change the preset's zones or review ("Zones are right", "Put zones back",
+  // a copy from a deleted preset, the first picture of a re-stored view). It is part of the tab's key, so the tab
+  // remounts and loads the new config and revision — otherwise its next save would be refused as stale (412) because
+  // of the operator's own click here.
+  const [epoch, setEpoch] = useState(0);
   const [archived, setArchived] = useState<PtzArchivedView[]>([]);
   const [showBefore, setShowBefore] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -58,7 +63,7 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
     setCfg(null);
     if (!preset) return;
     let alive = true;
-    presetTarget(camera, preset).load().then(c => { if (alive) setCfg(c); }).catch(() => { if (alive) setCfg({ regions: {}, activities: [] }); });
+    presetTarget(camera, preset).load().then(c => { if (alive) setCfg(c.config); }).catch(() => { if (alive) setCfg({ regions: {}, activities: [] }); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [camera.id, preset?.token, reload]);
@@ -79,8 +84,10 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
     if (!preset) return;
     setBusy(true);
     try {
+      const lineUp = preset.review?.state === 'awaiting_picture';   // this picture lines the zones up (backend)
       const r = await ptzApi.takeReference(camera.id, preset.token);
       setNight(r.night);
+      if (lineUp) setEpoch(n => n + 1);
       toast(`${r.night ? 'Night' : 'Day'} picture of ${preset.name || preset.token} taken`);
       setReload(n => n + 1);
     } catch (e: any) { toast(e.message, 'err'); }
@@ -93,6 +100,7 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
     try {
       await ptzApi.reviewZones(camera.id, preset.token, action);
       toast(action === 'accept' ? `${preset.name || preset.token}'s rules run again` : 'Zones put back where they were — check them');
+      setEpoch(n => n + 1);
       saved();
     } catch (e: any) { toast(e.message, 'err'); }
     setBusy(false);
@@ -105,6 +113,7 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
     try {
       await ptzApi.copyArchivedView(camera.id, a.id, preset.token, own);
       toast(`Zones of “${a.name}” copied — check them on this picture, then press “Zones are right”`);
+      setEpoch(n => n + 1);
       saved();
     } catch (e: any) { toast(e.message, 'err'); }
     setBusy(false);
@@ -237,5 +246,5 @@ export function PresetViewScope({ camera, view, onView, onSaved, children }: {
 
   if (preset && cfg === null) return <>{bar}<div className="empty">Loading {preset.name || preset.token}…</div></>;
   const cam = preset ? { ...camera, analytics_config: cfg as AnalyticsConfig } : camera;
-  return <>{bar}{children(cam, target, target.key, saved)}</>;
+  return <>{bar}{children(cam, target, `${target.key}:${epoch}`, saved)}</>;
 }

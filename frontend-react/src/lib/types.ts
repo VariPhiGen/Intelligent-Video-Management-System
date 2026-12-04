@@ -187,6 +187,9 @@ export interface Camera {
   groom_after_days: number | null;
   /** CMM analytics config (activity→zone mapping + polygon zones); {} = unset. */
   analytics_config: AnalyticsConfig;
+  /** Which version of analytics_config this is; sent back as If-Match when the analytics editor saves, so a save
+   *  drawn against an older config is refused (412 analytics_stale) instead of overwriting someone else's change. */
+  analytics_revision: string;
   ip: string | null;
   vendor: string | null;
   model: string | null;

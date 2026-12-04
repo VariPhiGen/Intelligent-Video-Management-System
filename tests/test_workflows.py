@@ -78,6 +78,16 @@ def test_a_pushed_release_tag_and_only_a_tag_creates_its_release():
     assert spec["jobs"]["release"]["permissions"] == {"contents": "write"}
 
 
+def test_the_tag_release_job_skips_the_public_repository():
+    # The public repository has no pull requests to generate notes from and
+    # tags v1.1.0-style names, which the job's name check rejects: pushing its
+    # first release tag there would fail red. Public releases are written by
+    # hand, so the job is skipped there, guarded by the public name as cla.yml.
+    job = yaml.safe_load((ROOT / ".github/workflows/tag-release.yml").read_text())["jobs"]["release"]
+    assert job.get("if") == (
+        "github.repository != 'VariPhiGen/Intelligent-Video-Management-System'")
+
+
 # ── where the jobs run ───────────────────────────────────────────────────────
 # "WHERE IT RUNS" in tests.yml: the runner comes from the CI_RUNS_ON repository
 # variable, so the private repository can move its jobs to self-hosted runners

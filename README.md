@@ -344,6 +344,17 @@ manual `docker stop`; use `systemctl stop vms` to take the stack down for real.
 skips this section is prompted rather than surprised — but only on a host where
 it applies, and only through `./vms`. Set `VMS_SKIP_PREFLIGHT=1` to silence it.
 
+**After a driver upgrade.** The spec names the driver's libraries by version, so
+it goes stale when the driver changes. Containers already running keep working,
+and the next one *recreated* fails with `failed to fulfil mount request … no
+such file or directory`. Toolkits that ship `nvidia-cdi-refresh` regenerate it
+on upgrade; older ones (1.17 and earlier) don't. `./vms up` compares the spec
+with the running driver first. It regenerates the spec when it can (root,
+passwordless sudo, or a yes on the terminal), keeping the old one as
+`<spec>.vms-bak-<old driver>`, and otherwise stops before compose touches
+anything, printing the one command that fixes it. A command that starts no GPU
+container (`--no-deps` with only non-GPU services named) goes through.
+
 To log in from other machines, set in `.env`:
 `OIDC_ISSUER=http://<SERVER_IP>:8085/realms/vms` and
 `OIDC_PUBLIC_URL=http://<SERVER_IP>:8085`, then `docker compose up -d api`.

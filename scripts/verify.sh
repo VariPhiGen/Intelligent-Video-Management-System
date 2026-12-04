@@ -429,6 +429,12 @@ plan_e2e() {
       services/camera-mgmt/backend/services/search/*)
                                     _e2e_add j8-search-isolation j10-ai-opt-in \
                                              j3-onboarding j4-camera-status j9-camera-deletion ;;
+      # The analytics editors' stale-save check (j12), plus what the camera
+      # fallback below gave these files.
+      services/camera-mgmt/backend/routers/camera_analytics.py|services/camera-mgmt/backend/routers/ptz.py|\
+      services/camera-mgmt/backend/services/analytics/analytics_revision.py)
+                                    _e2e_add j12-analytics-stale-save \
+                                             j3-onboarding j4-camera-status j9-camera-deletion ;;
       services/camera-mgmt/backend/services/analytics/*)
                                     _e2e_add j8-search-isolation j10-ai-opt-in j11-quality-review \
                                              j3-onboarding j4-camera-status j9-camera-deletion ;;
@@ -442,6 +448,9 @@ plan_e2e() {
       frontend-react/src/pages/smartsearch/*) _e2e_add j8-search-isolation ;;
       frontend-react/src/pages/wizard/*|frontend-react/src/pages/cameras/*)
                                     _e2e_add j3-onboarding j4-camera-status j9-camera-deletion ;;
+      frontend-react/src/pages/config/tabs/AiTab.tsx|frontend-react/src/pages/config/tabs/AnalyticsTab.tsx|\
+      frontend-react/src/pages/config/analytics/*|frontend-react/src/pages/config/PresetViewScope.tsx)
+                                    _e2e_add j12-analytics-stale-save j1-login ;;
       frontend-react/src/lib/auth*|frontend-react/src/layout/*|frontend-react/src/main.tsx)
                                     _e2e_add j1-login j2-auth-failure ;;
       # Any other SPA change must at least still load and sign in.

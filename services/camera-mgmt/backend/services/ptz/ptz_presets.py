@@ -65,9 +65,14 @@ async def rows(db: AsyncSession, camera_id: uuid.UUID) -> list[PtzPreset]:
 
 async def sync(db: AsyncSession, camera_id: uuid.UUID, camera_presets: Optional[list[dict]]) -> list[PtzPreset]:
     """Reconcile with what the camera listed (None = the camera could not be asked: keep VMS's rows as they are)."""
-    have = {p.token: p for p in await rows(db, camera_id)}
     if camera_presets is None:
-        return sorted(have.values(), key=lambda p: (p.sort_order, p.name))
+        return await rows(db, camera_id)
+    # The camera lock before the rows are read: a preset re-stored outside VMS has its zones paused for review below
+    # (mark_moved_outside), which an open editor's revision covers — that must not land between a preset save's
+    # revision check and its commit (routers/ptz.py, put_preset_analytics, takes the same lock).
+    from backend.services import camera_store
+    await camera_store.lock_row(db, camera_id)
+    have = {p.token: p for p in await rows(db, camera_id)}
     seen = set()
     next_order = max([p.sort_order for p in have.values()] or [0]) + 1
     for cp in camera_presets:

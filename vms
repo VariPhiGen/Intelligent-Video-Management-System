@@ -59,7 +59,8 @@ if [ "$gpu" = "auto" ]; then
   # CDI first: the daemon advertises its spec dirs only when it supports CDI,
   # and a dir only contains an nvidia.com/gpu spec if the toolkit generated
   # one for an actual card (nvidia-cdi-refresh keeps it current across boots
-  # and driver upgrades).
+  # and driver upgrades — on toolkits that ship it; preflight_cdi_driver below
+  # catches a spec the driver has moved past).
   for d in $(docker info --format '{{range .CDISpecDirs}}{{println .}}{{end}}' 2>/dev/null); do
     if grep -qs 'nvidia.com/gpu' "$d"/*.yaml "$d"/*.json 2>/dev/null; then
       gpu=cdi
@@ -203,6 +204,193 @@ WARN
   fi
 }
 
+# ── Stale CDI spec preflight (CDI hosts only) ───────────────────────────────
+# A CDI spec names the driver's libraries by full version
+# (libEGL_nvidia.so.570.211.01). Upgrade the driver and the spec still names
+# the old files, which no longer exist. Containers that are already running
+# don't notice, so the appliance looks healthy until a GPU container is
+# recreated or restarted. Then it fails with
+#   failed to fulfil mount request: open …so.570.211.01: no such file or directory
+# On 2026-12-02 that was a routine `./vms up -d --build api`: compose had
+# already recreated postgres and keycloak, and then the api would not start.
+# The deploy got the blame, but the cause was a driver upgrade eight days
+# earlier on a host whose toolkit (1.17) has no nvidia-cdi-refresh to
+# regenerate the spec, so it was a hand-made snapshot.
+#
+# So before anything is recreated, compare the spec with the running driver and
+# regenerate it if the driver has moved on: as root or with passwordless sudo
+# like preflight_boot (vms.service runs `up -d` at boot with nobody to ask),
+# after asking on a terminal, and otherwise stop before compose touches
+# anything. Proceeding would mean a half-done deploy.
+#
+# Decisions, and what was rejected:
+# - Regenerating replaces whatever flags made the old spec with nvidia-ctk's
+#   defaults, which are also what install-boot-resilience.sh and
+#   nvidia-cdi-refresh use. The one thing this stack needs from the spec is the
+#   device docker-compose.gpu-cdi.yml asks for (nvidia.com/gpu=all), so the
+#   new spec is generated aside, must define that device and name the running
+#   driver, and only then replaces the old one, which is kept next to it as
+#   <spec>.vms-bak-<old driver> (dockerd reads only *.yaml and *.json). A
+#   generated spec that fails either check leaves the old file untouched.
+# - The check is skipped for a command that cannot start a GPU container:
+#   `--no-deps` with every named service a non-GPU one. Without --no-deps,
+#   compose also starts dependencies, and api and nvr are GPU services, so the
+#   check stays on. A name that is not a known service keeps it on as well: a
+#   wrongly skipped check is the half-done deploy again, a wrongly run one only
+#   costs `--no-deps` or VMS_SKIP_PREFLIGHT=1.
+# - Docker before 25 does not report its spec dirs; fall back to its defaults
+#   rather than skipping the check.
+#   VMS_SKIP_PREFLIGHT=1  to bypass entirely.
+
+# dockerd's default CDI spec dirs, for a daemon that does not report its own.
+cdi_default_dirs=(/etc/cdi /var/run/cdi)
+
+# Spec files that name driver libraries by version, but never version $1.
+# Args: driver version, then the spec directories. Prints one path per line.
+cdi_stale_specs() {
+  local drv="$1" d f; shift
+  for d in "$@"; do
+    for f in "$d"/*.yaml "$d"/*.json; do
+      [ -f "$f" ] || continue
+      grep -qs 'nvidia.com/gpu' "$f" || continue
+      # No versioned library at all: nothing to compare, so not stale.
+      grep -qE '\.so\.[0-9]+\.[0-9]+' "$f" || continue
+      grep -qF ".so.$drv" "$f" || printf '%s\n' "$f"
+    done
+  done
+}
+
+# True when the compose arguments ($@, after the subcommand) cannot start a
+# GPU container. Anything unclear answers false, so the check runs.
+cdi_args_avoid_gpu() {
+  local a skip=0 nodeps=0 names=() gpu_svcs known
+  for a in "$@"; do
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$a" in
+      --no-deps) nodeps=1 ;;
+      # flags that take a value as the next argument (up / start / restart)
+      --attach | --no-attach | --exit-code-from | --pull | --scale \
+        | -t | --timeout | --wait-timeout) skip=1 ;;
+      -*) ;;
+      *) names+=("$a") ;;
+    esac
+  done
+  [ "$nodeps" = 1 ] && [ "${#names[@]}" -gt 0 ] || return 1
+
+  gpu_svcs="$(sed -n 's/^  \([A-Za-z0-9_.-]*\):[[:space:]]*$/\1/p' docker-compose.gpu-cdi.yml 2>/dev/null)"
+  [ -n "$gpu_svcs" ] || return 1
+  known="$(docker compose "${files[@]}" config --services 2>/dev/null)" || return 1
+  for a in "${names[@]}"; do
+    grep -qxF -- "$a" <<<"$known" || return 1
+    if grep -qxF -- "$a" <<<"$gpu_svcs"; then return 1; fi
+  done
+  return 0
+}
+
+# Regenerate spec $2 for driver $1 as described above. $3 is the command
+# prefix ("" or sudo), $4 the driver the old spec was for (names the backup).
+# Returns non-zero, with the old spec in place, on failure.
+cdi_regenerate() {
+  local drv="$1" f="$2" sudo="$3" old="$4" tmpd new fmt=yaml rc=1
+  case "$f" in *.json) fmt=json ;; esac
+  tmpd="$($sudo mktemp -d)" || return 1
+  new="$tmpd/spec.$fmt"
+  if $sudo nvidia-ctk cdi generate --format="$fmt" --output="$new" >/dev/null 2>&1 \
+     && $sudo grep -qF ".so.$drv" "$new" \
+     && $sudo grep -qE '(^|[^A-Za-z])"?name"?[[:space:]]*:[[:space:]]*"?all"?([^A-Za-z0-9_.-]|$)' "$new"; then
+    $sudo cp -p "$f" "$f.vms-bak-${old:-unknown}" \
+      && $sudo install -m 0644 "$new" "$f.vms-new" \
+      && $sudo mv -f "$f.vms-new" "$f" \
+      && rc=0
+  fi
+  $sudo rm -rf "$tmpd"
+  return "$rc"
+}
+
+# Args: the compose arguments after the subcommand.
+preflight_cdi_driver() {
+  [ "${VMS_SKIP_PREFLIGHT:-0}" = "1" ] && return 0
+  [ "$gpu" = "cdi" ] || return 0
+  command -v nvidia-smi >/dev/null 2>&1 || return 0
+
+  local drv
+  drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null \
+         | head -1 | tr -d '[:space:]')" || true
+  # nvidia-smi fails outright between a driver upgrade and the reboot
+  # ("Driver/library version mismatch"). There's nothing to compare, and
+  # regenerating then would capture the half-installed state.
+  case "$drv" in [0-9]*.[0-9]*) ;; *) return 0 ;; esac
+
+  # `while read`, not mapfile: mapfile is bash 4, and macOS ships bash 3.2,
+  # where it is "command not found" and every `./vms up` exits 127.
+  local dirs=() stale=() line
+  while IFS= read -r line; do
+    dirs+=("$line")
+  done < <(docker info --format '{{range .CDISpecDirs}}{{println .}}{{end}}' 2>/dev/null \
+           | grep -v '^[[:space:]]*$')
+  [ "${#dirs[@]}" -gt 0 ] || dirs=("${cdi_default_dirs[@]}")
+  while IFS= read -r line; do
+    stale+=("$line")
+  done < <(cdi_stale_specs "$drv" "${dirs[@]}")
+  [ "${#stale[@]}" -gt 0 ] || return 0
+
+  local old
+  old="$(grep -ohE 'lib(cuda|nvidia-ml)\.so\.[0-9][0-9.]*[0-9]' "${stale[@]}" 2>/dev/null \
+         | head -1 | sed 's/.*\.so\.//')" || true
+
+  if cdi_args_avoid_gpu "$@"; then
+    echo "vms: NVIDIA CDI spec is for driver ${old:-unknown}, not $drv; not regenerating it, because this command starts no GPU container" >&2
+    return 0
+  fi
+
+  local sudo=""
+  if [ "$(id -u)" -ne 0 ]; then
+    if sudo -n true 2>/dev/null; then
+      sudo=sudo
+    elif [ -t 0 ] && [ -t 2 ]; then
+      echo "vms: the NVIDIA CDI spec is for driver ${old:-unknown}, but driver $drv is running." >&2
+      local reply=""
+      read -r -p "  Regenerate it now with sudo? (the old one is kept as a backup) [Y/n] " reply </dev/tty || true
+      case "${reply:-Y}" in [Yy]*) sudo=sudo ;; *) sudo=no ;; esac
+    else
+      sudo=no
+    fi
+  fi
+
+  if [ "$sudo" != "no" ]; then
+    local f ok=1
+    for f in "${stale[@]}"; do
+      echo "vms: regenerating $f for driver $drv (was ${old:-unknown}; backup: $f.vms-bak-${old:-unknown})" >&2
+      cdi_regenerate "$drv" "$f" "$sudo" "$old" || ok=0
+    done
+    if [ "$ok" = 1 ] && [ -z "$(cdi_stale_specs "$drv" "${dirs[@]}")" ]; then
+      return 0
+    fi
+    echo "vms: regeneration failed; the old spec was left in place. See 'nvidia-ctk cdi generate'" >&2
+  fi
+
+  cat >&2 <<WARN
+
+  ┌─ vms: the NVIDIA CDI spec is for a driver that is no longer installed ────
+  │ Spec:    ${stale[*]}
+  │ Driver:  spec says ${old:-unknown}, nvidia-smi says $drv
+  │
+  │ Any GPU container this command starts would fail with
+  │ "failed to fulfil mount request … no such file or directory", after
+  │ compose had already recreated its dependencies. Nothing has been touched.
+  │
+  │ Fix (one time, restarts nothing):
+  │   sudo nvidia-ctk cdi generate --output=${stale[0]}
+  │ Then rerun this command. To stop it recurring, upgrade the toolkit to a
+  │ version that ships nvidia-cdi-refresh, then run
+  │   sudo scripts/install-boot-resilience.sh --cdi-only
+  │ Non-GPU service only:  add --no-deps and name the service
+  │ Bypass:                VMS_SKIP_PREFLIGHT=1
+  └───────────────────────────────────────────────────────────────────────────
+WARN
+  exit 1
+}
+
 # ── First-run bootstrap ─────────────────────────────────────────────────────
 # README's quickstart is `cp -n .env.example .env && ./vms up -d`. That stopped
 # working: backend/main.py now refuses to boot when dev_auth=False and any of
@@ -251,20 +439,23 @@ bootstrap_env() {
 # clean-box test on 2026-08-31, on the very failure mode bootstrap_env exists to
 # prevent.
 subcmd=""
+sub_args=()                      # what follows the subcommand
 skip_next=0
+i=0
 for a in "$@"; do
+  i=$((i + 1))
   if [ "$skip_next" = 1 ]; then skip_next=0; continue; fi
   case "$a" in
     # global flags that take a value — the next argument is not the subcommand
     -f | --file | -p | --project-name | --profile | --project-directory \
        | --env-file | --parallel | --progress | --ansi) skip_next=1 ;;
     -*) ;;                       # valueless global flag
-    *) subcmd="$a"; break ;;
+    *) subcmd="$a"; sub_args=("${@:i+1}"); break ;;
   esac
 done
 
 case "$subcmd" in
-  up | start | restart) bootstrap_env; preflight_boot ;;
+  up | start | restart) bootstrap_env; preflight_boot; preflight_cdi_driver ${sub_args[@]+"${sub_args[@]}"} ;;
 esac
 
 # The release being built, for System health (GET /api/version): the tag, plus

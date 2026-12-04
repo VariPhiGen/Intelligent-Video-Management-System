@@ -255,6 +255,9 @@ e2e/
     j11-quality-review.spec.ts 4 · a label waits for review and is approved in
                                     the browser; an AI event arrives once, with
                                     its recorded frame, and is rejected
+    j12-analytics-stale-save.spec.ts 1 · two editors open one camera's zones;
+                                    the second save is refused, nothing of it
+                                    is stored, and Reload shows the first
 ```
 
 ---

@@ -42,10 +42,10 @@ import asyncio
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
@@ -561,6 +561,16 @@ async def refresh_preset_thumbnail(
 
 # ─── Per-preset AI: each preset is a fixed-camera view (services/ptz_views) ──
 
+def _preset_analytics_out(row: PtzPreset) -> dict[str, Any]:
+    """The editor's view of a preset's AI: its zones + rules and the revision they are at. The editor sends that
+    revision back as If-Match on save, so a save drawn before someone else's change is refused (412) — see
+    services/analytics/analytics_revision.py for why a preset's revision also covers its pending review."""
+    from backend.services.analytics import analytics_revision
+    return {"preset": ptz_presets.out(row),
+            "analytics_config": row.analytics_config or {"regions": {}, "activities": []},
+            "revision": analytics_revision.preset_revision(row)}
+
+
 @router.get("/{camera_id}/ptz/presets/{preset_token}/analytics")
 async def get_preset_analytics(
     camera_id: uuid.UUID,
@@ -569,7 +579,7 @@ async def get_preset_analytics(
 ) -> dict[str, Any]:
     """This preset's zones + rules (the same shape as a camera's analytics config) and its reference pictures."""
     row = await _preset_or_404(db, camera_id, preset_token)
-    return {"preset": ptz_presets.out(row), "analytics_config": row.analytics_config or {"regions": {}, "activities": []}}
+    return _preset_analytics_out(row)
 
 
 @router.put("/{camera_id}/ptz/presets/{preset_token}/analytics", dependencies=_can_manage)
@@ -579,17 +589,25 @@ async def put_preset_analytics(
     body: AnalyticsConfigBody,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    # Annotated, so a direct call (the logic tests) gets a real None rather than FastAPI's Header marker.
+    if_match: Annotated[Optional[str], Header()] = None,
 ) -> dict[str, Any]:
     """Replace this preset's zones + rules — validated exactly like a fixed camera's (PUT /cameras/{id}/analytics).
     The first preset given a rule switches the camera's AI to following its presets; it applies at once when the
     camera is confirmed at this preset (else at its next arrival)."""
-    from backend.services.analytics import activity_catalog
+    from backend.services.analytics import activity_catalog, analytics_revision
     from backend.services.ptz import ptz_views
     # Locked first, like the camera's own save: a recording-off save racing
-    # this one must wait (services/recording_guard.py).
+    # this one must wait (services/recording_guard.py). Every other writer of a
+    # preset's zones or review takes the same lock, so the revision checked
+    # below cannot change before this commits.
     await camera_store.lock_row(db, camera_id)
     camera = await _get_camera_or_404(camera_id, db)
     row = await _preset_or_404(db, camera.id, preset_token)
+    # Before validation: a draft drawn against another revision is refused, not judged. It is also what keeps an old
+    # editor from clearing a review it never showed (the save below clears it).
+    analytics_revision.check(if_match, analytics_revision.preset_revision(row), slug=camera.slug,
+                             preset_token=row.token)
     catalog = {t.key: t for t in await activity_catalog.catalog_rows(db)}
     unknown = sorted({a.type for a in body.activities if a.type not in catalog})
     if unknown:
@@ -618,7 +636,7 @@ async def put_preset_analytics(
                 "regions": len(body.regions), "activities": len(body.activities),
                 **({"reviewed": reviewed.get("state")} if isinstance(reviewed, dict) else {})},
     )
-    return {"preset": ptz_presets.out(row), "analytics_config": row.analytics_config or {"regions": {}, "activities": []}}
+    return _preset_analytics_out(row)
 
 
 @router.get("/{camera_id}/ptz/presets/{preset_token}/reference")
@@ -663,6 +681,11 @@ async def take_preset_reference(
     small = ptz_track.shrink(jpeg)
     now = datetime.now(timezone.utc)
     night = ptz_track.is_night(small)
+    # The camera lock, as every writer of a preset's zones or review takes (put_preset_analytics): the first picture
+    # below may move the zones and end an awaiting_picture review. Taken only now, after the camera calls, and the row
+    # re-read under it so the review state decided on is the committed one.
+    await camera_store.lock_row(db, camera.id)
+    await db.refresh(row)
     # Waiting for a first picture of a view re-stored outside VMS: this is it — the zones are lined up against it.
     handled, _review = await ptz_view_changes.after_first_picture(row, jpeg)
     if not handled:
@@ -695,6 +718,9 @@ async def review_preset_zones(
     """{"action": "accept"} — the zones are right on the new picture: the preset's rules run again.
     {"action": "undo"} — put the zones back where they were before they were moved with the view (stays in review)."""
     from backend.services.ptz import ptz_view_changes, ptz_views
+    # The camera lock, like put_preset_analytics: accept/undo changes the preset's review (and undo its zones), which
+    # an open editor's revision covers — it must not land between that save's revision check and its commit.
+    await camera_store.lock_row(db, camera_id)
     camera = await _get_camera_or_404(camera_id, db)
     row = await _preset_or_404(db, camera.id, preset_token)
     review = row.analytics_review
@@ -782,6 +808,8 @@ async def copy_archived_view(
     """Copy a deleted preset's zones + rules onto preset {"preset_token"} — replacing its own only with
     {"replace": true}. Lined up with the preset's picture when it can be, and always left for a check ("review")."""
     from backend.services.ptz import ptz_view_changes, ptz_views
+    # The camera lock, like put_preset_analytics: this replaces the preset's zones and opens a review.
+    await camera_store.lock_row(db, camera_id)
     camera = await _get_camera_or_404(camera_id, db)
     a = await _archived_or_404(db, camera.id, archive_id)
     row = await _preset_or_404(db, camera.id, str((body or {}).get("preset_token") or ""))
@@ -925,6 +953,10 @@ async def save_preset(
         db, camera.id, new_token, body.name, position, by, ptz_presets.make_thumbnail(jpeg) if jpeg else None)
     review = None
     if before is not None and row.id == before.id and jpeg:
+        # The camera lock before the zones follow the new view (put_preset_analytics takes the same one), with the
+        # row re-read under it. upsert_saved committed, so this starts a fresh transaction holding no row yet.
+        await camera_store.lock_row(db, camera.id)
+        await db.refresh(row)
         night = ptz_track.is_night(jpeg)
         day_ref, night_ref, thumb = old_pictures
         old = (night_ref if night else day_ref) or day_ref or night_ref or thumb

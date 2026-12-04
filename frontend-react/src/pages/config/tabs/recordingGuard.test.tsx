@@ -32,6 +32,10 @@ vi.mock('@/lib/api', () => ({
                 status: 'available', zone_rule: 'optional', params_schema: [] }];
     }
     if (path.endsWith('/ptz/presets')) return { presets: api.presets };
+    // The AI tab builds its draft from this load (useAnalyticsDraft), not from the camera prop.
+    if (path === '/cameras/c1' && !opts) {
+      return { analytics_config: { regions: {}, activities: [ACTIVITY] }, analytics_revision: '0123456789abcdef' };
+    }
     if (opts?.method === 'PUT' && api.failPut) throw new Error(api.failPut);
     return {};
   },

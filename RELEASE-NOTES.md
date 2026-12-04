@@ -4,6 +4,38 @@ Changes an operator of an EXISTING install must know before running
 `git pull && ./vms up -d`. Newest first. A fresh clone needs none of this —
 the defaults already land where these notes end up.
 
+## 2026-12 — 1.1: Quality review, and AI activities need recording
+
+**The upgrade needs nothing in `.env`, with one exception below.** Rebuild with `./vms up -d --build`:
+several images changed how they start. Migrations 083 to 087 run on their own
+when the api starts. They add playback bookmarks and the Quality review queue,
+and every one is additive.
+
+- **AI activities now need recording, both ways.** Saving AI activities on a
+  camera or a PTZ preset with recording off is refused, and so is turning
+  recording off while the camera or any of its presets has activities. An AI
+  event on a camera that does not record has no frame to review and no clip
+  to play. **Cameras already in that state keep running** and show a notice;
+  to change their activities, turn recording on first. Removing every activity
+  always works. Smart Search and motion stay independent of recording.
+- **Two new permissions**, off for every role except admin: `qa_review`
+  (approve or reject on the new Quality page) and `qa_review_export`
+  (download its decision history as CSV). Grant them in Roles & permissions to
+  whoever reviews.
+- **Storage:** frames kept for Quality review go to the existing object store
+  (compose's MinIO) under a `quality/` prefix, capped at 2048 MiB in total by
+  default (about ten thousand 1080p stills). Without an object store they are
+  kept in the database. Downgrading past 086 copies them back into the
+  database first, and refuses with the database untouched if the store is
+  unreachable.
+- **If you moved Valkey's port with `REDIS_HOST_PORT`**, delete the
+  `REDIS_URL=redis://127.0.0.1:6380/0` line from `.env`. Older copies of
+  `.env.example` shipped it; it wins over the new default, which is now built
+  from `REDIS_HOST_PORT`, so it keeps every service dialling the old port.
+  Left at the default port, the line is harmless.
+- **Version in System health** needs the tags in your checkout: `git fetch
+  --tags` before `./vms up -d --build api`. Without them it shows *unknown*.
+
 ## 2026-10-12 — per-camera time-lapse (off by default)
 
 **The upgrade needs nothing from you.** Migration 057 adds `cameras.timelapse_enabled`

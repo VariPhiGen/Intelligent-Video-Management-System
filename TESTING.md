@@ -35,16 +35,16 @@ Generated — do not edit between the markers.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | mqtt-modbus | 313 | 292 | 0.933 | 1 | 24 |
 | frames | 1,893 | 1,327 | 0.701 | 9 | 120 |
-| camera-mgmt | 39,590 | 26,717 | 0.675 | 145 | 2233 |
+| camera-mgmt | 39,677 | 27,120 | 0.684 | 147 | 2249 |
 | smartsearch | 8,430 | 4,796 | 0.569 | 19 | 396 |
 | analytics | 9,607 | 5,402 | 0.562 | 26 | 509 |
 | device-gateway | 499 | 203 | 0.407 | 1 | 18 |
 | nvr | 5,001 | 1,803 | 0.361 | 16 | 171 |
 | motion | 1,498 | 488 | 0.326 | 4 | 32 |
-| frontend-react | 33,886 | 7,905 | 0.233 | 92 | 789 |
-| **total** | **100,717** | **48,933** | **0.486** | **313** | **4292** |
+| frontend-react | 33,994 | 8,096 | 0.238 | 93 | 797 |
+| **total** | **100,912** | **49,527** | **0.491** | **316** | **4316** |
 
-Plus 118 repo-level structural tests and 98 E2E assertions across 11 journey specs (J1, J10, J11, J2, J3, J4, J5, J6, J7, J8, J9). **Grand total 4508.**
+Plus 137 repo-level structural tests and 99 E2E assertions across 12 journey specs (J1, J10, J11, J12, J2, J3, J4, J5, J6, J7, J8, J9). **Grand total 4552.**
 <!-- LEDGER:END -->
 
 Two things about these numbers, so nobody reconciles them against an older
@@ -104,6 +104,7 @@ the service suites, `postgres` and `frontend` (the `changes` job); `topology`,
 | J8 | Smart Search scope isolation | green |
 | J9 | Camera deletion with relay cleanup | green |
 | J11 | Quality review: label approved (and sent to a webhook receiver with its frame), AI event folded, kept and rejected | green 2026-11-13 in the full suite (100 tests, 39 min), slice 2 assertions included. Its AI event test seeds the activity catalog, as the stack runs no analytics |
+| J12 | Analytics stale save: the second of two editors is refused (412), nothing of theirs is stored, Reload shows the first editor's zone | added 2026-12-03; not yet run (see the PR's E2E run) |
 
 All nine green together on 2026-09-11: 88 tests, ~36 minutes, one worker, no
 retries. They run nightly from `.github/workflows/e2e.yml`; a pull request

@@ -10,14 +10,18 @@
  *
  * Zones are drawn in Zones & Analytics; this tab only references them, so it
  * saves the analytics contract by merging its activities over the stored
- * regions, read fresh at save time.
+ * regions. "Stored" is the config this tab loaded when it opened, and the save
+ * carries that load's revision: if anyone changed the camera's analytics since,
+ * the save is refused and the operator is asked to reload (useAnalyticsDraft).
  */
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { apiFetch } from '@/lib/api';
-import type { Camera } from '@/lib/types';
+import type { AnalyticsConfig, Camera } from '@/lib/types';
 import { useToast } from '@/components/Toast';
 import { PolygonEditor, type EditorPolygon } from '@/components/PolygonEditor';
 import { cameraTarget, type AnalyticsTarget } from '../analytics/analyticsTarget';
+import { useAnalyticsDraft } from '../analytics/useAnalyticsDraft';
+import { DraftLoadNote, StaleSavePrompt } from '../analytics/StaleSavePrompt';
 import { useActivityCatalog } from '../analytics/useActivityCatalog';
 import { dimHex, isAvailable, zoneOptional } from '../analytics/activities';
 import { ActivityRow } from '../analytics/ActivityRow';
@@ -30,8 +34,8 @@ import {
 
 const label: CSSProperties = { fontSize: 11.5, color: 'var(--muted)' };
 
-/** `camera.analytics_config` is the TARGET's config (a PTZ preset's, when ConfigPage's view picker names one) and
- *  `target` says where activities are read fresh and saved. Motion and search settings stay camera-wide. */
+/** `target` says which config the activities belong to (the camera's, or a PTZ preset's — ConfigPage's view picker)
+ *  and where it is loaded and saved; the draft comes from that load. Motion and search settings stay camera-wide. */
 export function AiTab({ camera, motionState, onSaved, target = cameraTarget(camera) }: {
   camera: Camera;
   motionState?: string;
@@ -108,17 +112,19 @@ export function AiTab({ camera, motionState, onSaved, target = cameraTarget(came
   // blocked while any row is in this set, same as a zone-less row.
   const [invalidTypes, setInvalidTypes] = useState<Set<string>>(new Set());
 
-  // Regions are read-only here — drawn in Zones & Analytics.
-  const { regions, regionOrder } = useMemo(() => readConfig(camera), [camera]);
-  const noZones = regionOrder.length === 0;
-
-  // Seed from the stored config; reset only on camera switch (like PrivacyTab).
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    setActivities(readConfig(camera).activities);
+  // Seeded from the stored config this tab loads on mount (and again on Reload). The tab is keyed by camera and
+  // view, so switching either remounts it and loads afresh.
+  const draft = useAnalyticsDraft(target, (cfg: AnalyticsConfig) => {
+    setActivities(readConfig({ analytics_config: cfg }).activities);
     setParamsOpenFor(null);
     setInvalidTypes(new Set());
-  }, [camera.id]);
+  });
+
+  // Regions are read-only here — drawn in Zones & Analytics. They are the loaded config's, the same one the
+  // activities are saved over, never the camera prop's (which a poll may have moved on).
+  const { regions, regionOrder } = useMemo(
+    () => readConfig({ analytics_config: draft.stored ?? { regions: {}, activities: [] } }), [draft.stored]);
+  const noZones = regionOrder.length === 0;
 
   // If a region an activity points at disappears from underneath us (e.g. the
   // operator deleted it in Zones & Analytics and this tab's poll picked up the
@@ -189,21 +195,22 @@ export function AiTab({ camera, motionState, onSaved, target = cameraTarget(came
   // which is how a camera already running AI without recording gets out of it.
   const needsRecording = activitiesBlocked(camera.recording, activities.length);
   const payload = useMemo(
-    () => buildActivitySave(camera.analytics_config, activities, byKey),
-    [camera.analytics_config, activities, byKey],
+    () => buildActivitySave(draft.stored, activities, byKey),
+    [draft.stored, activities, byKey],
   );
 
   async function saveActivities() {
+    if (!draft.stored) return;
     setSavingActs(true);
     try {
-      // Read the stored config fresh right before building the payload — the
-      // camera prop only refreshes via ConfigPage's fire-and-forget refresh()
-      // (plus a 15s poll that can fail silently), so a stale copy here could
-      // silently delete zones Zones & Analytics just saved. Fail loudly instead.
-      const freshPayload = buildActivitySave(await target.load(), activities, byKey);
-      await target.save(freshPayload);
-      toast('Analytics configuration saved');
-      onSaved();
+      // Merged over the config this draft was drawn against — never one read
+      // just now. Reading fresh here used to stop this tab erasing zones Zones &
+      // Analytics had just saved, but it also merged a stale draft into a newer
+      // config. The revision check refuses that case outright instead (412).
+      if (await draft.save(buildActivitySave(draft.stored, activities, byKey))) {
+        toast('Analytics configuration saved');
+        onSaved();
+      }
     } catch (e: any) { toast(e.message, 'err'); }
     setSavingActs(false);
   }
@@ -339,8 +346,11 @@ export function AiTab({ camera, motionState, onSaved, target = cameraTarget(came
           </div>
         )}
 
+        <DraftLoadNote load={draft.load} onRetry={draft.reload} />
+        {draft.stale && <StaleSavePrompt onReload={draft.reload} onKeepEditing={draft.keepEditing} />}
         <div className="cfg-savebar">
-          <button className="btn-primary" disabled={savingActs || !canSave || needsRecording} onClick={saveActivities}>
+          <button className="btn-primary" disabled={savingActs || !canSave || needsRecording || !draft.ready}
+                  onClick={saveActivities}>
             {savingActs ? 'Saving…' : 'Save configuration'}
           </button>
           <button className="btn-ghost" disabled={!activities.length} onClick={() => setPreviewOpen(true)}>

@@ -86,3 +86,30 @@ def test_the_sample_env_file_agrees_with_the_compose_defaults():
                          ("smartsearch", "SEARCH_SAMPLE_FPS")):
         if var in sample:
             assert float(sample[var]) == float(compose_default(service, var)), var
+
+
+def test_every_redis_url_default_follows_the_published_valkey_port():
+    """REDIS_HOST_PORT moves Valkey's loopback port; REDIS_URL is how every
+    host-network service finds it. With the URL's fallback hard-coded to 6380,
+    an appliance that moved the port in .env kept working only while its
+    containers were never recreated. The next `./vms up -d --build api` started
+    an api that dialled an empty 6380 and crash-looped "Cannot connect to
+    Redis" (2026-12-02). Both now come from the one variable."""
+    ports = SERVICES["redis"]["ports"]
+    assert ports == ["127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"], ports
+    users = [name for name, svc in SERVICES.items()
+             if "REDIS_URL" in (svc.get("environment") or {})]
+    assert users, "no service reads REDIS_URL any more; update this test"
+    # Compared whole: compose_default's `[^}]*` cannot span the nested ${}.
+    for name in users:
+        assert SERVICES[name]["environment"]["REDIS_URL"] == \
+            "${REDIS_URL:-redis://127.0.0.1:${REDIS_HOST_PORT:-6380}/0}", name
+
+
+def test_the_sample_env_file_moves_valkey_by_port_not_by_url():
+    """.env.example is copied to .env on first run, and an explicit REDIS_URL
+    there wins over the compose fallback, so shipping one would pin every new
+    install to 6380 whatever REDIS_HOST_PORT later says."""
+    sample = env_example()
+    assert "REDIS_URL" not in sample
+    assert sample.get("REDIS_HOST_PORT") == "6380"

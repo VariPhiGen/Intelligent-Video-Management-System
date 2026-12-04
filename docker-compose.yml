@@ -268,6 +268,28 @@ services:
     image: bluenviron/mediamtx:1.9.1-ffmpeg
     container_name: vms_mediamtx
     restart: unless-stopped
+    # Run Docker's init (tini) as PID 1, so it reaps orphaned processes.
+    #
+    # Without it, /mediamtx is PID 1, and the kernel hands it every orphan in
+    # the container. MediaMTX waits only for the processes it started, so an
+    # orphan that exits stays a zombie and keeps its PID until the container
+    # goes away. Orphans come from runOn* commands that wrap their real work in
+    # a shell (`/bin/sh -c ffmpeg ...`): when a path stops, MediaMTX SIGINTs
+    # the process group and reaps the shell, but ffmpeg is still flushing and
+    # outlives it. A feed that reconnected every few minutes left one zombie
+    # each time. After about three weeks the container hit its PID limit, every
+    # fork failed with "resource temporarily unavailable", no stream could
+    # start, and every consumer saw 404 / OFFLINE while the cameras were up.
+    #
+    # This repo's own runOnInit (relay.py::_restamp_command) does not use a
+    # shell. MediaMTX 1.9.1 splits the string and runs ffmpeg directly
+    # (internal/externalcmd/cmd_unix.go). But paths can be written to this
+    # relay through its API by other tools, so the reaper belongs to the
+    # container, not to whoever writes the command.
+    #
+    # Applies only when the container is CREATED (`./vms up -d mediamtx`). A
+    # plain `docker restart` keeps the old config, with no reaper.
+    init: true
     network_mode: host
     environment:
       MTX_LOGLEVEL: ${LOG_LEVEL:-info}
@@ -421,7 +443,7 @@ services:
       RTSP_PORT:               ${RTSP_PORT:-8654}
       API_PORT:                ${API_PORT:-8091}
       DATABASE_URL:            ${DATABASE_URL:-postgresql+asyncpg://rtsp:rtsp_secret@127.0.0.1:5433/rtsp_relay}
-      REDIS_URL:               ${REDIS_URL:-redis://127.0.0.1:6380/0}
+      REDIS_URL:               ${REDIS_URL:-redis://127.0.0.1:${REDIS_HOST_PORT:-6380}/0}
       MEDIAMTX_API_URL:        ${MEDIAMTX_API_URL:-http://127.0.0.1:9987}
       RELAY_INTERNAL_HOST:     ${RELAY_INTERNAL_HOST:-127.0.0.1}
       MAX_TRANSCODE_WORKERS:   ${MAX_TRANSCODE_WORKERS:-8}
@@ -704,7 +726,7 @@ services:
       FRAMES_RING_SLOTS: ${FRAMES_RING_SLOTS:-4}
       # FFmpeg decode threads per camera (0 = auto, one per core).
       FRAMES_DECODE_THREADS: ${FRAMES_DECODE_THREADS:-1}
-      REDIS_URL: ${REDIS_URL:-redis://127.0.0.1:6380/0}
+      REDIS_URL: ${REDIS_URL:-redis://127.0.0.1:${REDIS_HOST_PORT:-6380}/0}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Where the rings are written. See the volumes block for why this is a
       # shared tmpfs volume and not this container's own /dev/shm.
@@ -768,7 +790,7 @@ services:
       # broker actually sends (analytics/capacity.py). One setting, not two.
       ANALYTICS_CAPACITY_CAMERA_FPS: ${FRAMES_SAMPLE_FPS:-5}
       ANALYTICS_SHM_DIR: /frames
-      REDIS_URL: ${REDIS_URL:-redis://127.0.0.1:6380/0}
+      REDIS_URL: ${REDIS_URL:-redis://127.0.0.1:${REDIS_HOST_PORT:-6380}/0}
       ANALYTICS_DETECTOR_BACKEND: ${ANALYTICS_DETECTOR_BACKEND:-auto}
       # ONE OBJECT MUST NOT BECOME TWO. Same-domain boxes nested inside one
       # another — a torso inside a full body — are collapsed to the outer box
@@ -1063,7 +1085,7 @@ services:
       # changed-pixel fraction differs. docker-compose.broker.yml sets this
       # too, and this line is what makes the .env switch work on its own.
       MOTION_FRAME_SOURCE: ${MOTION_FRAME_SOURCE:-capture}
-      REDIS_URL: ${REDIS_URL:-redis://127.0.0.1:6380/0}
+      REDIS_URL: ${REDIS_URL:-redis://127.0.0.1:${REDIS_HOST_PORT:-6380}/0}
       # WHERE MOTION ACTIVITY GOES: the runs of motion the playback timeline
       # marks, posted to /api/playback/timeline/presence on the api. The API
       # root, host-networked like this service; the key is the api's own

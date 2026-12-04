@@ -7,12 +7,14 @@
  * shape on the frame and recedes the others.
  *
  * WHAT to detect is configured in AI Config, which references these regions by
- * id — so saving here merges the edited regions over the stored activities
- * (read fresh at save time) and drops any left dangling.
+ * id — so saving here merges the edited regions over the stored activities and
+ * drops any left dangling. "Stored" is the config this tab loaded when it
+ * opened, and the save carries that load's revision: if anyone changed the
+ * camera's analytics since, the save is refused and the operator is asked to
+ * reload (useAnalyticsDraft), rather than one of the two edits being lost.
  */
-import { useEffect, useState } from 'react';
-import { apiFetch } from '@/lib/api';
-import type { AnalyticsRegion, Camera } from '@/lib/types';
+import { useState } from 'react';
+import type { AnalyticsConfig, AnalyticsRegion, Camera } from '@/lib/types';
 import { useToast } from '@/components/Toast';
 import { PolygonEditor, type EditorPolygon } from '@/components/PolygonEditor';
 import { entryArrow, hasEntryDirection } from '@/lib/tripwire';
@@ -20,9 +22,11 @@ import { ZONE_COLORS, dimHex } from '../analytics/activities';
 import { useActivityCatalog } from '../analytics/useActivityCatalog';
 import { buildRegionSave, freeId, freeRegionName, readConfig, watcherCount } from '../analytics/analyticsConfig';
 import { cameraTarget, type AnalyticsTarget } from '../analytics/analyticsTarget';
+import { useAnalyticsDraft } from '../analytics/useAnalyticsDraft';
+import { DraftLoadNote, StaleSavePrompt } from '../analytics/StaleSavePrompt';
 
-/** `camera.analytics_config` is the TARGET's config (a PTZ preset's, when one is picked — ConfigPage's view picker),
- *  and `target` says where it is read fresh and saved. */
+/** `target` says which config this edits (the camera's, or a PTZ preset's — ConfigPage's view picker) and where it
+ *  is loaded and saved. The draft comes from that load, not from `camera.analytics_config`. */
 export function AnalyticsTab({ camera, onSaved, target = cameraTarget(camera) }: {
   camera: Camera; onSaved: () => void; target?: AnalyticsTarget;
 }) {
@@ -35,14 +39,14 @@ export function AnalyticsTab({ camera, onSaved, target = cameraTarget(camera) }:
   const [lit, setLit] = useState<string | null>(null);   // region the cursor is on
   const [saving, setSaving] = useState(false);
 
-  // Seed from the stored config; reset only on camera switch (like PrivacyTab).
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    const { regions: r, regionOrder: ro } = readConfig(camera);
+  // Seeded from the stored config this tab loads on mount (and again on Reload). The tab is keyed by camera and
+  // view, so switching either remounts it and loads afresh.
+  const draft = useAnalyticsDraft(target, (cfg: AnalyticsConfig) => {
+    const { regions: r, regionOrder: ro } = readConfig({ analytics_config: cfg });
     setRegions(r);
     setRegionOrder(ro);
     setDrawing(false);
-  }, [camera.id]);
+  });
 
   const nextRegionColor = ZONE_COLORS[regionOrder.length % ZONE_COLORS.length];
 
@@ -69,7 +73,7 @@ export function AnalyticsTab({ camera, onSaved, target = cameraTarget(camera) }:
   function removeRegion(rid: string) {
     // Activities in AI Config reference regions by id; the API rejects dangling
     // references, so warn with the stored count before orphaning them.
-    const watchers = watcherCount(camera.analytics_config, rid);
+    const watchers = watcherCount(draft.stored, rid);
     if (watchers > 0) {
       // An activity's region is required and must key into `regions` (backend
       // model), so a watching activity cannot survive as "unassigned" — it is
@@ -87,19 +91,20 @@ export function AnalyticsTab({ camera, onSaved, target = cameraTarget(camera) }:
   const namesOk = regionOrder.every(rid => !regions[rid] || regions[rid].name.trim().length > 0);
 
   async function save() {
+    if (!draft.stored) return;
     setSaving(true);
     try {
-      // Read the stored config fresh right before building the payload — the
-      // camera prop only refreshes via ConfigPage's fire-and-forget refresh()
-      // (plus a 15s poll that can fail silently), so a stale copy here could
-      // silently delete activities AI Config just saved. Fail loudly instead.
-      const fresh = await target.load();
+      // Merged over the config this draft was drawn against — never one read
+      // just now. Reading fresh here used to stop this tab erasing activities
+      // AI Config had just saved, but it also merged a stale draft into a newer
+      // config. The revision check refuses that case outright instead (412).
       const trimmed: Record<string, AnalyticsRegion> = {};
       regionOrder.forEach(rid => { if (regions[rid]) trimmed[rid] = { ...regions[rid], name: regions[rid].name.trim() }; });
-      const payload = buildRegionSave(fresh, trimmed, regionOrder);
-      await target.save(payload);
-      toast('Zones saved');
-      onSaved();
+      const payload = buildRegionSave(draft.stored, trimmed, regionOrder);
+      if (await draft.save(payload)) {
+        toast('Zones saved');
+        onSaved();
+      }
     } catch (e: any) {
       // buildRegionSave carries stored activities through verbatim — if one of
       // them references a type an admin has since deleted from the catalog,
@@ -132,7 +137,7 @@ export function AnalyticsTab({ camera, onSaved, target = cameraTarget(camera) }:
 
   /** Names of the stored activities watching a region — the cross-reference the
    *  split would otherwise lose, and the reason a delete here is destructive. */
-  const watchersOf = (rid: string) => (camera.analytics_config?.activities || [])
+  const watchersOf = (rid: string) => (draft.stored?.activities || [])
     .filter(a => (a.regions || []).includes(rid))
     .map(a => byKey[a.type]?.label ?? a.type);
 
@@ -187,8 +192,10 @@ export function AnalyticsTab({ camera, onSaved, target = cameraTarget(camera) }:
           </div>
         )}
 
+        <DraftLoadNote load={draft.load} onRetry={draft.reload} />
+        {draft.stale && <StaleSavePrompt onReload={draft.reload} onKeepEditing={draft.keepEditing} />}
         <div className="cfg-savebar">
-          <button className="btn-primary" disabled={saving || !namesOk} onClick={save}>
+          <button className="btn-primary" disabled={saving || !namesOk || !draft.ready} onClick={save}>
             {saving ? 'Saving…' : 'Save zones'}
           </button>
           {!namesOk

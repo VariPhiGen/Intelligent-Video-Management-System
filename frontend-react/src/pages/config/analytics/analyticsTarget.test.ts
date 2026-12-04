@@ -2,15 +2,23 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const calls: [string, any][] = [];
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (orig) => ({
+  ...(await orig<typeof import('@/lib/api')>()),
   apiFetch: vi.fn(async (path: string, opts?: any) => {
     calls.push([path, opts]);
-    return path.endsWith('/analytics') && !opts ? { analytics_config: { regions: {}, activities: [{ type: 'x', regions: [] }] } }
-      : { analytics_config: { regions: {}, activities: [] } };
+    if (path.includes('/ptz/presets/')) {
+      return opts
+        ? { analytics_config: { regions: {}, activities: [] }, revision: 'p-after' }
+        : { analytics_config: { regions: {}, activities: [{ type: 'x', regions: [] }] }, revision: 'p-before' };
+    }
+    return opts
+      ? { analytics_config: { regions: {}, activities: [] }, analytics_revision: 'c-after' }
+      : { analytics_config: { regions: { z: {} }, activities: [] }, analytics_revision: 'c-before' };
   }),
 }));
 
-import { aiText, cameraTarget, followsPresets, presetTarget, reviewText } from './analyticsTarget';
+import { ApiError } from '@/lib/api';
+import { aiText, cameraTarget, followsPresets, isStaleSave, presetTarget, reviewText } from './analyticsTarget';
 
 const cam = { id: 'c1', slug: 'post-a', name: 'Post A' } as any;
 const gate = { id: 'p1', token: '3', name: 'Gate', pan: 0, tilt: 0, zoom: 0, ai: { zones: 2, tripwires: 0, rules: 1 } } as any;
@@ -20,9 +28,14 @@ describe('analyticsTarget', () => {
     const t = presetTarget(cam, gate);
     expect(t.snapshotPath).toBe('/cameras/c1/ptz/presets/3/reference');
     expect(presetTarget(cam, gate, true).snapshotPath).toBe('/cameras/c1/ptz/presets/3/reference?night=1');
-    expect((await t.load()).activities).toHaveLength(1);
-    await t.save({ regions: {}, activities: [] });
-    expect(calls.at(-1)).toEqual(['/cameras/c1/ptz/presets/3/analytics', expect.objectContaining({ method: 'PUT' })]);
+    const loaded = await t.load();
+    expect(loaded.config.activities).toHaveLength(1);
+    expect(loaded.revision).toBe('p-before');
+    // The save sends the revision it was drawn against, and answers with the new one.
+    const saved = await t.save({ regions: {}, activities: [] }, loaded.revision);
+    expect(calls.at(-1)).toEqual(['/cameras/c1/ptz/presets/3/analytics',
+      expect.objectContaining({ method: 'PUT', headers: { 'If-Match': '"p-before"' } })]);
+    expect(saved.revision).toBe('p-after');
   });
 
   it("a preset's Refresh takes a new reference picture; the camera's live snapshot needs none", async () => {
@@ -31,11 +44,22 @@ describe('analyticsTarget', () => {
     expect(cameraTarget(cam).retakePicture).toBeUndefined();
   });
 
-  it('the whole camera keeps its old routes', async () => {
+  it('the whole camera keeps its old routes, and carries its revision both ways', async () => {
     const t = cameraTarget(cam);
     expect(t.snapshotPath).toBe('/cameras/c1/snapshot');
-    await t.save({ regions: {}, activities: [] });
-    expect(calls.at(-1)?.[0]).toBe('/cameras/c1/analytics');
+    const loaded = await t.load();
+    expect(calls.at(-1)?.[0]).toBe('/cameras/c1');
+    expect(loaded).toEqual({ config: { regions: { z: {} }, activities: [] }, revision: 'c-before' });
+    const saved = await t.save({ regions: {}, activities: [] }, loaded.revision);
+    expect(calls.at(-1)).toEqual(['/cameras/c1/analytics',
+      expect.objectContaining({ method: 'PUT', headers: { 'If-Match': '"c-before"' } })]);
+    expect(saved.revision).toBe('c-after');
+  });
+
+  it('tells a stale save (412) apart from the recording-off refusal (409)', () => {
+    expect(isStaleSave(new ApiError(412, { code: 'analytics_stale', error: 'changed' }, 'changed'))).toBe(true);
+    expect(isStaleSave(new ApiError(409, 'turn on recording first', 'turn on recording first'))).toBe(false);
+    expect(isStaleSave(new Error('network'))).toBe(false);
   });
 
   it('says what each preset watches and whether the camera follows its presets', () => {

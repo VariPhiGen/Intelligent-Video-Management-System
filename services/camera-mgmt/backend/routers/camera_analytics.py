@@ -7,10 +7,10 @@ in main.py under the same prefix and authentication.
 from __future__ import annotations
 
 import uuid
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
@@ -23,7 +23,7 @@ from ..models import (
     CameraResponse,
 )
 from ..security import get_principal
-from backend.services.analytics import activity_catalog, analytics_client
+from backend.services.analytics import activity_catalog, analytics_client, analytics_revision
 from backend.services import audit as audit_svc, recording_guard
 from backend.services.analytics.deepstream import deepstream_config
 from backend.services.analytics.deepstream_client import ptz_context, sync_camera
@@ -57,6 +57,8 @@ async def update_analytics_config(
     body: AnalyticsConfigBody,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    # Annotated, so a direct call (the logic tests) gets a real None rather than FastAPI's Header marker.
+    if_match: Annotated[Optional[str], Header()] = None,
 ) -> CameraResponse:
     """Replace the camera's CMM analytics config (zones + activity mapping).
 
@@ -70,6 +72,9 @@ async def update_analytics_config(
     # would pass their check and leave activities on a camera not recording.
     await camera_store.lock_row(db, camera_id)
     camera = await _get_camera_or_404(camera_id, db)
+    # The revision the editor opened (`analytics_revision` on GET /cameras/{id}). Checked under the lock, so a save
+    # that committed a moment ago is seen, and before validation, so a stale draft is refused rather than judged.
+    analytics_revision.check(if_match, analytics_revision.camera_revision(camera.analytics_config), slug=camera.slug)
     # Every activity's type must be a key in the admin-managed catalog (validated
     # here, not in the pydantic model, because the catalog lives in the DB).
     catalog = {t.key: t for t in await activity_catalog.catalog_rows(db)}

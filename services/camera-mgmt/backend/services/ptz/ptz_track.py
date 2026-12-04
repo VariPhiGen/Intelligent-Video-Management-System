@@ -647,6 +647,14 @@ async def _keep_reference(pid: uuid.UUID, slug: str, refs: dict, how: str, info:
         small = await asyncio.to_thread(shrink, jpeg)
         from backend.services.ptz import ptz_presets, ptz_view_changes, ptz_views
         async with AsyncSessionLocal() as db:
+            # The camera lock before the row is read, as every writer of a preset's zones or review takes
+            # (routers/ptz.py, put_preset_analytics): the first picture below may move the zones and end a review.
+            from sqlalchemy import select
+            from backend.services import camera_store
+            camera_id = (await db.execute(select(PtzPreset.camera_id).where(PtzPreset.id == pid))).scalar_one_or_none()
+            if camera_id is None:
+                return
+            await camera_store.lock_row(db, camera_id)
             row = await db.get(PtzPreset, pid)
             if row is None:
                 return

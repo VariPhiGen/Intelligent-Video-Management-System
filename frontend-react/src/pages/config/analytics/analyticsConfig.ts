@@ -130,7 +130,7 @@ export function defaultParams(meta: ActivityMeta | undefined): ActParams & Recor
 /** Deep-copy the camera's stored config into editable state, so edits never
  *  mutate the camera object the page holds. `regionOrder` preserves insertion
  *  order for colour cycling and the regions list. */
-export function readConfig(camera: Camera): {
+export function readConfig(camera: Pick<Camera, 'analytics_config'>): {
   regions: Record<string, AnalyticsRegion>;
   regionOrder: string[];
   activities: EditActivity[];

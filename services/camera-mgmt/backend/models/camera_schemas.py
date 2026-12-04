@@ -152,6 +152,13 @@ class CameraUpdate(BaseModel):
         return None
 
 
+def _analytics_revision(analytics_config: Any) -> str:
+    # Local import, like from_orm's: models must stay import-light.
+    from ..services.analytics.analytics_revision import camera_revision  # noqa: PLC0415
+
+    return camera_revision(analytics_config)
+
+
 def _sub_track_out(camera: Camera) -> Optional[dict[str, Any]]:
     """`sub_track` plus the retention that will actually be applied.
 
@@ -231,6 +238,9 @@ class CameraResponse(BaseModel):
     timelapse_enabled: bool = False
     # CMM analytics config (activity→zone mapping + polygon zones). {} = unset.
     analytics_config: dict[str, Any] = Field(default_factory=dict)
+    # Which version of analytics_config this is (services/analytics/analytics_revision.py). The editor sends it
+    # back as If-Match on PUT /cameras/{id}/analytics, so a save drawn against an older config is refused (412).
+    analytics_revision: str = ""
     # Inventory columns (from discovery; None for manually-added cameras).
     ip: Optional[str] = None
     vendor: Optional[str] = None
@@ -295,6 +305,7 @@ class CameraResponse(BaseModel):
             groom_after_days=camera.groom_after_days,
             timelapse_enabled=bool(getattr(camera, "timelapse_enabled", False)),
             analytics_config=camera.analytics_config or {},
+            analytics_revision=_analytics_revision(camera.analytics_config),
             ip=camera.ip,
             vendor=camera.vendor,
             model=camera.model,
